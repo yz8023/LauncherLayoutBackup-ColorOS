@@ -163,6 +163,16 @@ final class PageSettings extends Page {
             }
         }), UiKit.weight(host, 1f, 5, 0));
         restartIn.addView(rBtns, UiKit.full(host, 12, 0));
+        restartIn.addView(UiKit.subtle(host, "打开 LSPosed 授予作用域", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (!LsposedHelper.openModulePage(host)) {
+                    host.toast("打不开管理器，请手动打开 LSPosed → 模块");
+                } else {
+                    host.toast("勾选「系统桌面」后，回来点「重启桌面进程」");
+                }
+            }
+        }), UiKit.full(host, 8, 0));
         restartIn.addView(UiKit.text(host,
                 "返回日志里会显示往返延迟：几十~几百 ms 属正常；长时间无回包说明桌面进程被冻结或模块未注入。",
                 Theme.onSurfaceVariant, 11f), UiKit.full(host, 10, 0));
@@ -212,6 +222,15 @@ final class PageSettings extends Page {
             }
         }), UiKit.weight(host, 1f, 5, 0));
         dbgIn.addView(dbgBtns, UiKit.full(host, 10, 0));
+        LinearLayout dbgBtns2 = UiKit.row(host);
+        dbgBtns2.addView(UiKit.tonal(host, "导出完整诊断文件（写到 Download）",
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        exportDiag();
+                    }
+                }), UiKit.weight(host, 1f, 0, 0));
+        dbgIn.addView(dbgBtns2, UiKit.full(host, 6, 0));
         dbgCard.addView(dbgIn);
         c.addView(dbgCard, UiKit.full(host, 8, 0));
 
@@ -282,6 +301,38 @@ final class PageSettings extends Page {
             sb.append("KernelSU: ").append(ksu).append('\n');
         }
         return sb.toString();
+    }
+
+    /**
+     * 完整诊断：走 root 把桌面库、LSPosed 配置库拷出来读结构，
+     * **模块没注入也能用**，写到 Download 里一个 txt，直接发回即可。
+     */
+    private void exportDiag() {
+        host.toast("正在收集（约 3~10 秒）…");
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                String text;
+                try {
+                    text = Diag.collect(host);
+                } catch (Throwable t) {
+                    text = "收集失败: " + t;
+                }
+                final String path = Diag.exportToDownload(host, text);
+                host.H.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (path != null) {
+                            UiLog.log("📄 诊断文件: " + path);
+                            mDbgText.setText(buildDebugInfo());
+                            host.toast("已写入 " + path + "，把它发回即可");
+                        } else {
+                            host.toast("写入失败：检查 root 授权是否可用");
+                        }
+                    }
+                });
+            }
+        }, "llb-diag").start();
     }
 
     private static boolean hasSu() {

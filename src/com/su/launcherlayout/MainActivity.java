@@ -46,6 +46,8 @@ public final class MainActivity extends BaseActivity {
     private TextView mGateDirStatus;
     private TextView mGateDirDetail;
     private View mGateDirButton;
+    /** 第 2 项检查失败时出现的一排修复按钮（打开 LSPosed / 重启桌面）。 */
+    private LinearLayout mGateFixRow;
     private boolean mGateRootOk;
     private boolean mGateLsposedOk;
     private boolean mGateDirOk;
@@ -297,6 +299,7 @@ public final class MainActivity extends BaseActivity {
             setGateStatus(mGateLsposedStatus, mGateLsposedDetail,
                     "✗ 未激活", "桌面进程无响应。请在 LSPosed 里启用本模块，"
                             + "作用域勾「系统桌面（" + Const.resolveTargetPkg(this) + "）」，然后重启桌面或手机。");
+            showGateFix();
         }
         if (mTab >= 0 && mTab < mPages.length && mPages[mTab] instanceof PageHome) {
             ((PageHome) mPages[mTab]).showOffline();
@@ -385,6 +388,29 @@ public final class MainActivity extends BaseActivity {
         dirCard.addView(mGateDirButton, UiKit.full(this, 8, 0));
         box.addView(dirCard, UiKit.full(this, 0, 10));
 
+        mGateFixRow = UiKit.row(this);
+        mGateFixRow.setVisibility(View.GONE);
+        mGateFixRow.addView(UiKit.filled(this, "打开 LSPosed 授予作用域", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (!LsposedHelper.openModulePage(MainActivity.this)) {
+                    toast("打不开管理器，请手动打开 LSPosed → 模块 → 桌面布局备份 → 勾「系统桌面」");
+                    return;
+                }
+                UiLog.log("已尝试打开 LSPosed 管理器：模块 → 勾选「系统桌面（"
+                        + Const.resolveTargetPkg(MainActivity.this) + "）」");
+                toast("在 LSPosed 里勾选「系统桌面」后回来点「重新检测全部」");
+            }
+        }), UiKit.weight(this, 1f, 0, 5));
+        mGateFixRow.addView(UiKit.subtle(this, "重启桌面进程", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                UiLog.log("▶ 重启桌面进程（让作用域生效）");
+                restartLauncher();
+            }
+        }), UiKit.weight(this, 1f, 5, 0));
+        box.addView(mGateFixRow, UiKit.full(this, 0, 8));
+
         box.addView(UiKit.filled(this, "重新检测全部", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -398,6 +424,21 @@ public final class MainActivity extends BaseActivity {
         return gate;
     }
 
+    /** 第 2 项（LSPosed 作用域）没过时，给出「去授权 / 重启桌面」两个一键入口。 */
+    private void showGateFix() {
+        if (mGateFixRow == null) {
+            return;
+        }
+        mGateFixRow.setVisibility(View.VISIBLE);
+        if (mGateLsposedDetail != null) {
+            mGateLsposedDetail.setText("桌面进程里没有本模块的代码。\n"
+                    + "① 点下面「打开 LSPosed 授予作用域」，勾选「系统桌面（"
+                    + Const.resolveTargetPkg(this) + "）」\n"
+                    + "② 回来点「重启桌面进程」（作用域改动要重启桌面才生效）\n"
+                    + "③ 再点「重新检测全部」");
+        }
+    }
+
     private void startGateChecks() {
         mGateRootOk = false;
         mGateLsposedOk = false;
@@ -408,6 +449,9 @@ public final class MainActivity extends BaseActivity {
                 "… 检测中", "正在尝试 su（首次会弹出管理器授权，请点允许）…");
         setGateStatus(mGateLsposedStatus, mGateLsposedDetail,
                 "… 检测中", "正在联系桌面进程（" + Const.resolveTargetPkg(this) + "）…");
+        if (mGateFixRow != null) {
+            mGateFixRow.setVisibility(View.GONE);
+        }
         setGateStatus(mGateDirStatus, mGateDirDetail,
                 "… 检测中", "正在读取配置…");
         if (mGateDirButton != null) {
@@ -482,7 +526,8 @@ public final class MainActivity extends BaseActivity {
             } else {
                 mGateLsposedOk = false;
                 setGateStatus(mGateLsposedStatus, mGateLsposedDetail,
-                        "✗ 未激活", msg == null ? "桌面进程无响应" : msg);
+                        "✗ 未激活", (msg == null ? "桌面进程无响应" : msg));
+                showGateFix();
             }
             updateGateDir();
             maybeHideGate();
