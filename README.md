@@ -465,3 +465,18 @@ adb pull /data/app/.../base.apk ./SystemLauncher.apk
   心跳文件 `llb_bridge_ready` + 配置库 `enabled` 只读），模块真注入了就判
   「✓ 已激活（广播不回包）」并放行；真没注入才报未激活，并给三步操作。
 - 从 LSPosed 管理器切回前台**自动复核**，不用再点「重新检测全部」。
+
+## 6.16 v1.5.3：注入时机兜底（解决「永远注入不进去」）、备用方案回到门禁页
+
+见 **[docs/作用域与适配包.md](docs/作用域与适配包.md)** 第 9 节。
+
+- **真因**：旧版只靠 `Application.onCreate()` 回调装桥；注入晚于 Application 创建时，
+  这个回调永远不来 ⇒ 桥不注册、心跳不写、广播不回 —— 看着就是「永远未激活」。
+  现在四路兜底：`onPackageReady` 直接取 `ActivityThread.currentApplication()`、
+  hook `Instrumentation.callApplicationOnCreate`、hook `ContextWrapper.attachBaseContext`、
+  外加 30 秒 250ms 轮询，**完全不依赖钩子命中**。
+- **备用方案（root 改库）回到门禁页**：第三行「备用：root 改库（真开模块开关）」，
+  和官方申请并列，自己选。
+- **备用方案修好**：写库前 `SIGSTOP` 暂停守护进程（否则它把 enabled=0 覆盖回去，
+  表现就是「只勾了作用域」），写完回读真实 `enabled` 值，成功后弹「重启后生效」+ 立即重启。
+- 检查页/诊断新增四条硬证据：模块开关(库)、注入(服务)、心跳文件、守护日志(LLB)。

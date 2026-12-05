@@ -94,6 +94,19 @@ need "回前台自动复核"              src/com/su/launcherlayout/MainActivity
 need "启用引导去管理器"            src/com/su/launcherlayout/MainActivity.java "还差一步：启用模块"
 need "设置页备用 root 入口"        src/com/su/launcherlayout/PageSettings.java "备用：root 直接改 LSPosed 配置库"
 
+echo "== v1.5.3：注入时机兜底 + 备用方案回到门禁页 =="
+need "轮询兜底装桥"            src/com/su/launcherlayout/ModuleEntry.java "startInstallWatchdog"
+need "直接取 Application"      src/com/su/launcherlayout/ModuleEntry.java "currentApplication"
+need "hook callApplicationOnCreate" src/com/su/launcherlayout/ModuleEntry.java "callApplicationOnCreate"
+need "hook attachBaseContext"  src/com/su/launcherlayout/ModuleEntry.java "attachBaseContext"
+need "桥安装状态可查"          src/com/su/launcherlayout/Bridge.java "static boolean isInstalled"
+need "门禁页备用 root 按钮"    src/com/su/launcherlayout/MainActivity.java "备用：root 改库（真开模块开关）"
+need "写库前暂停守护进程"      src/com/su/launcherlayout/ScopeManager.java "kill -19"
+need "写库后回读 enabled"      src/com/su/launcherlayout/ScopeManager.java "模块开关：已启用 ✓"
+need "守护日志取证"            src/com/su/launcherlayout/ScopeManager.java "daemonLogTail"
+need "改库后引导重启"          src/com/su/launcherlayout/MainActivity.java "promptReboot"
+need "诊断含心跳"              src/com/su/launcherlayout/Diag.java "心跳文件: "
+
 echo "== 恶意回退检查（不该再出现的旧代码）=="
 for f in PageHome PageExtract PageBackup PageSettings; do
   if grep -q "重启桌面进程\", \"让模块注入" "src/com/su/launcherlayout/$f.java" 2>/dev/null; then

@@ -20,17 +20,32 @@ import io.github.libxposed.api.XposedInterface;
 final class Bridge {
 
     private static volatile boolean sInstalled = false;
+    private static volatile boolean sInstalling = false;
     private static Context sAppCtx;
     private static XposedInterface sXposed;
 
     private Bridge() {
     }
 
+    static boolean isInstalled() {
+        return sInstalled;
+    }
+
     static synchronized void install(Context ctx, XposedInterface xposed) {
-        if (sInstalled) {
+        // 装好了 / 正在装 —— 直接走，避免并发重复注册
+        if (sInstalled || sInstalling) {
             return;
         }
-        sInstalled = true;
+        sInstalling = true;
+        try {
+            doInstall(ctx, xposed);
+            sInstalled = true;
+        } finally {
+            sInstalling = false;
+        }
+    }
+
+    private static void doInstall(Context ctx, XposedInterface xposed) {
 
         Context app = ctx.getApplicationContext();
         sAppCtx = (app != null) ? app : ctx;

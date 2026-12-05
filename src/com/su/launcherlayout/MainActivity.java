@@ -437,6 +437,17 @@ public final class MainActivity extends BaseActivity {
         }), UiKit.weight(this, 1f, 5, 0));
         mGateFixRow.addView(fixRow2, UiKit.full(this, 6, 0));
 
+        // 备用方案一直都在，之前只是藏在设置页里 —— 放回门禁页，直接能点。
+        LinearLayout fixRow3 = UiKit.row(this);
+        fixRow3.addView(UiKit.subtle(this, "备用：root 改库（真开模块开关）",
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        grantScopeViaRoot();
+                    }
+                }), UiKit.weight(this, 1f, 0, 0));
+        mGateFixRow.addView(fixRow3, UiKit.full(this, 6, 0));
+
         mGateFixRow.addView(UiKit.text(this,
                 "「申请作用域（官方）」走 LSPosed 官方 Service API，弹窗点允许即可；"
                         + "「启用模块」没有官方接口，得在管理器里拨开关 —— "
@@ -585,6 +596,32 @@ public final class MainActivity extends BaseActivity {
                 .show();
     }
 
+    /** 改完库必须重启手机，守护进程才会彻底重新读库。 */
+    private void promptReboot() {
+        new AlertDialog.Builder(this)
+                .setTitle("写入成功，重启后生效")
+                .setMessage("配置库里已经是 enabled=1。\n\n"
+                        + "为什么还要重启：LSPosed 守护进程启动时才读这份配置，"
+                        + "而且只有进程**重新启动**时才会被注入 —— 桌面进程一直在跑，"
+                        + "光重启桌面有时也抢不到，重启手机最稳。")
+                .setPositiveButton("现在重启", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int w) {
+                        UiLog.log("▶ root 重启手机");
+                        String r = Diag.su("svc power reboot || reboot");
+                        toast(r == null || r.trim().isEmpty() ? "已发送重启命令" : r.trim());
+                    }
+                })
+                .setNeutralButton("重启桌面就行", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int w) {
+                        restartaAndRecheck();
+                    }
+                })
+                .setNegativeButton("稍后", null)
+                .show();
+    }
+
     private void doRootGrant() {
         final String target = Const.resolveTargetPkg(this);
         UiLog.log("▶ 备用方案：root 直改配置库（启用 + 作用域）");
@@ -594,10 +631,11 @@ public final class MainActivity extends BaseActivity {
                     @Override
                     public void done(boolean ok, String summary) {
                         UiLog.log(summary);
-                        boolean good = summary.contains("已启用 ✓") || summary.contains("enabled=1");
-                        toast(good ? "✅ 已写入，重启桌面…" : "写入结果见日志");
+                        boolean good = summary.contains("模块开关：已启用 ✓")
+                                || summary.contains("enabled=1");
                         if (good) {
-                            restartaAndRecheck();
+                            toast("✅ 配置库已写入 enabled=1");
+                            promptReboot();
                         } else {
                             new AlertDialog.Builder(MainActivity.this)
                                     .setTitle("备用方案结果")
@@ -890,6 +928,13 @@ public final class MainActivity extends BaseActivity {
                 } catch (Throwable t) {
                     hb = "未知（" + t.getClass().getSimpleName() + "）";
                 }
+                String lg;
+                try {
+                    lg = ScopeManager.daemonLogTail();
+                } catch (Throwable t) {
+                    lg = "未知（" + t.getClass().getSimpleName() + "）";
+                }
+                final String flg = lg;
                 final String fen = en;
                 final String finj = inj;
                 final String fhb = hb;
@@ -902,7 +947,8 @@ public final class MainActivity extends BaseActivity {
                         }
                         boolean injected = finj.contains("已注入") || fhb.startsWith("✅");
                         String facts = "· 模块开关：" + fen + "\n· 注入："
-                                + finj + "\n· 心跳：" + fhb;
+                                + finj + "\n· 心跳：" + fhb
+                                + "\n· 守护日志：" + flg;
                         if (injected) {
                             mGateLsposedOk = true;
                             mGateLsposedChecking = false;

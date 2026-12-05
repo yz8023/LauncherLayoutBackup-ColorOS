@@ -182,6 +182,33 @@ final class ScopeManager {
         return sb.toString().trim();
     }
 
+    private static SQLiteDatabase openRead(File f) {
+        try {
+            return SQLiteDatabase.openDatabase(f.getAbsolutePath(), null,
+                    SQLiteDatabase.OPEN_READONLY);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /**
+     * 守护进程日志里跟本模块有关的最后几行 —— 这是「模块到底有没有被加载」的硬证据。
+     *
+     * <p>LSPosed 把模块的 log 也写进 {@code /data/adb/lspd/log/*.log}，
+     * 所以就算桌面进程不回包、心跳文件也读不到，这里仍能看到
+     * {@code onModuleLoaded / onPackageReady / detach} 之类的记录。
+     */
+    static String daemonLogTail() {
+        if (!Diag.suAvailable()) {
+            return "未知（无 root）";
+        }
+        String r = Diag.su("grep -hai 'LLB' /data/adb/lspd/log/*.log 2>/dev/null | tail -3").trim();
+        if (r.isEmpty()) {
+            return "无（守护日志里没有本模块记录 ⇒ 框架没往桌面进程注入过）";
+        }
+        return r.replace('\n', ' ');
+    }
+
     /** 只读：从配置库副本判断「本模块有没有被启用」。 */
     static String enabledState() {
         if (!Diag.suAvailable()) {
@@ -424,6 +451,14 @@ final class ScopeManager {
             sb.append("已备份：").append(bakInPlace).append("\n        ").append(bakDownload).append('\n');
             UiLog.log("🛟 LSPosed 配置已备份：" + bakInPlace);
 
+            // 关键：写库前把守护进程「暂停」（SIGSTOP）。
+            // 不然它可能拿内存里的旧配置把我们写进去的 enabled=1 覆盖回去 ——
+            // 这就是「只勾了作用域、模块开关没打开」的根因之一：
+            // 作用域行能让它读到，但 enabled 被它写回了 0。
+            String pause = Diag.su("p=$(pidof lspd); if [ -n \"$p\" ]; then kill -19 $p"
+                    + " && echo PAUSED:$p; else echo NOPID; fi").trim();
+            sb.append("暂停守护进程：").append(pause).append('\n');
+
             // 改库
             String changed = modify(c, new File(work, name), target);
             sb.append(changed).append('\n');
@@ -441,6 +476,7 @@ final class ScopeManager {
                     + " && (restorecon '" + LSPD_DB + "' 2>/dev/null; true)"
                     + " && touch '/data/adb/lspd/config' 2>/dev/null; echo PUT_OK").trim();
             if (!put.contains("PUT_OK")) {
+                Diag.su("p=$(pidof lspd); [ -n \"$p\" ] && kill -18 $p; true");
                 sb.append("❌ 拷回失败：").append(put).append('\n')
                         .append("已尝试还原：")
                         .append(Diag.su("cp -f '" + bakInPlace + "' '" + LSPD_DB + "' && echo RESTORED").trim());
@@ -451,9 +487,24 @@ final class ScopeManager {
                     + "/check.db' >/dev/null 2>&1; echo OK").trim();
             String verify = back.contains("OK") ? verifyScope(new File(work, "check.db"), target) : "（无法回读校验）";
             sb.append("回读校验：").append(verify).append('\n');
+            boolean nowOn = false;
+            SQLiteDatabase chk = openRead(new File(work, "check.db"));
+            if (back.contains("OK") && chk != null) {
+                try {
+                    nowOn = isEnabled(chk);
+                } finally {
+                    try {
+                        chk.close();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+            sb.append(nowOn ? "模块开关：已启用 ✓（配置库里 enabled=1）\n"
+                    : "模块开关：仍未启用 ✗（配置库里 enabled 还是 0）\n");
+            Diag.su("p=$(pidof lspd); [ -n \"$p\" ] && kill -18 $p; true");
             Diag.su("rm -rf '" + work + "'");
 
-            sb.append("\n已自动重启桌面并复检；仍无效就重启手机一次。\n")
+            sb.append("\n改完必须重启手机才彻底生效（守护进程也会重新读库）。\n")
                     .append("备份：").append(bakInPlace);
             return sb.toString();
         } catch (Throwable t) {

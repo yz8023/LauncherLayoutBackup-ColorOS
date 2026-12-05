@@ -152,6 +152,10 @@ final class Diag {
         sb.append("框架服务: ").append(ScopeManager.describe()).append('\n');
         sb.append("作用域(服务): ").append(ScopeManager.scopeSummary()).append('\n');
         sb.append("注入状态(服务): ").append(ScopeManager.injected(tgt)).append('\n');
+        // 心跳文件：桌面进程自己写的，不依赖广播 —— 判断「到底注入没」最可靠的一条
+        sb.append("心跳文件: ").append(ScopeManager.heartbeatFile(tgt)).append('\n');
+        sb.append("模块开关(库): ").append(ScopeManager.enabledState()).append('\n');
+        sb.append("守护日志(LLB): ").append(ScopeManager.daemonLogTail()).append('\n');
         // 实测回包：这是「到底通没通」的唯一硬证据，比任何推断都直接
         sb.append("桌面回包: ").append(ScopeManager.ping(c, tgt, 4000)).append('\n');
 
