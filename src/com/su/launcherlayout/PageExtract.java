@@ -55,6 +55,7 @@ final class PageExtract extends Page {
     private static final String KEY_PATH = "out_path";
     private static final String KEY_NAMING = "naming";
     private static final String KEY_PER_GROUP = "per_group";
+    private static final String KEY_ZIP = "zip_one";
     private static final String DEFAULT_NAMING = "{AN}_{AVI}.apk";
     private static final String DEFAULT_PATH = "/storage/emulated/0/Download";
 
@@ -83,6 +84,14 @@ final class PageExtract extends Page {
     private final ExecutorService mIconPool = Executors.newFixedThreadPool(2);
 
     private LinearLayout mList;
+    private EditText mSearch;
+    private TextView mSearchInfo;
+    private Switch mZip;
+    /** 搜索命中的行（按显示顺序），用于「上一个 / 下一个」。 */
+    private final ArrayList<View> mMatchViews = new ArrayList<View>();
+    private int mMatchIdx = -1;
+    /** 当前高亮的命中行（用于滚动定位）。 */
+    private View mCurrentRow;
     private TextView mStatus;
     private TextView mOutText;
     private EditText mNaming;
@@ -172,6 +181,20 @@ final class PageExtract extends Page {
             }
         });
         outIn.addView(mPerGroup, UiKit.full(host, 10, 0));
+
+        mZip = new Switch(host);
+        mZip.setText("打包成一个 zip（省事，不散落一堆文件夹）");
+        mZip.setTextColor(Theme.onSurface);
+        mZip.setTextSize(14f);
+        mZip.setChecked(prefs().getBoolean(KEY_ZIP, false));
+        mZip.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(android.widget.CompoundButton b, boolean c) {
+                prefs().edit().putBoolean(KEY_ZIP, c).apply();
+                mOutText.setText(outLabel());
+            }
+        });
+        outIn.addView(mZip, UiKit.full(host, 4, 0));
         outIn.addView(UiKit.text(host,
                 "root 直写方式下可写任意目录（含非空目录），也会自动创建目标文件夹。",
                 Theme.onSurfaceVariant, 11f), UiKit.full(host, 6, 0));
@@ -255,6 +278,61 @@ final class PageExtract extends Page {
             }
         }), UiKit.weight(host, 1f, 5, 0));
         box.addView(bar2, UiKit.full(host, 0, 8));
+
+        // ---------------- 搜索（应用名 / 包名 / 文件夹名） ----------------
+        LinearLayout searchCard = UiKit.card(host);
+        LinearLayout searchIn = UiKit.column(host);
+        UiKit.pad(host, searchIn, 12, 10, 10);
+        mSearch = new EditText(host);
+        mSearch.setSingleLine(true);
+        mSearch.setTextSize(13f);
+        mSearch.setTextColor(Theme.onSurface);
+        mSearch.setHint("搜索：应用名 / 包名 / 文件夹名");
+        mSearch.setHintTextColor(Theme.onSurfaceVariant);
+        mSearch.setBackground(UiKit.round(host, Theme.dark ? 0xFF171B15 : 0xFFF2F6EC, Theme.R_SMALL));
+        UiKit.pad(host, mSearch, 12, 9, 9);
+        searchIn.addView(mSearch, UiKit.full(host, 0, 6));
+
+        LinearLayout navRow = UiKit.row(host);
+        navRow.addView(UiKit.mini(host, "↑ 上一个", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                jumpMatch(-1);
+            }
+        }), UiKit.weight(host, 1f, 0, 4));
+        navRow.addView(UiKit.mini(host, "↓ 下一个", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                jumpMatch(1);
+            }
+        }), UiKit.weight(host, 1f, 4, 4));
+        navRow.addView(UiKit.mini(host, "清空", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                mSearch.setText("");
+            }
+        }), UiKit.weight(host, 1f, 4, 0));
+        searchIn.addView(navRow, UiKit.full(host, 0, 4));
+        mSearchInfo = UiKit.text(host, "", Theme.onSurfaceVariant, 11f);
+        searchIn.addView(mSearchInfo, UiKit.full(host, 6, 0));
+        searchCard.addView(searchIn);
+        box.addView(searchCard, UiKit.full(host, 0, 8));
+
+        mSearch.addTextChangedListener(new android.text.TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int a, int b, int c) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int a, int b, int c) {
+            }
+
+            @Override
+            public void afterTextChanged(android.text.Editable e) {
+                mMatchIdx = -1;
+                rebuildList();
+            }
+        });
 
         mStatus = UiKit.text(host, "正在加载分组…", Theme.onSurfaceVariant, 12f);
         box.addView(mStatus, UiKit.full(host, 0, 8));
@@ -440,11 +518,50 @@ final class PageExtract extends Page {
         return sanitize(groupLabel(key));
     }
 
+    /** 当前搜索词（小写）；空串表示不过滤。 */
+    private String query() {
+        if (mSearch == null) {
+            return "";
+        }
+        String q = mSearch.getText().toString().trim().toLowerCase(java.util.Locale.US);
+        return q;
+    }
+
+    /** 这一项是否命中：应用名 / 包名 / 桌面标注 任一包含即可。 */
+    private static boolean hitItem(AppItem it, String q) {
+        if (it == null) {
+            return false;
+        }
+        return contains(it.title, q) || contains(it.pkg, q) || contains(it.dbTitle, q);
+    }
+
+    private static boolean contains(String s, String q) {
+        return s != null && s.toLowerCase(java.util.Locale.US).contains(q);
+    }
+
     private void rebuildList() {
+        final String q = query();
+        mMatchViews.clear();
+        mCurrentRow = null;
         mList.removeAllViews();
+
         for (final String group : mGroups.keySet()) {
             final List<AppItem> apps = mGroups.get(group);
-            final boolean expanded = mExpanded.contains(group);
+            final String label = groupLabel(group);
+            final boolean groupHit = !q.isEmpty() && contains(label, q);
+
+            // 搜索时：文件夹名命中 ⇒ 整组都算命中；否则只留命中的应用
+            final List<AppItem> shown = new ArrayList<AppItem>();
+            for (AppItem it : apps) {
+                if (q.isEmpty() || groupHit || hitItem(it, q)) {
+                    shown.add(it);
+                }
+            }
+            if (shown.isEmpty()) {
+                continue;   // 整组没有命中就整组隐藏
+            }
+            // 搜索时自动展开，否则按用户折叠状态
+            final boolean expanded = q.isEmpty() ? mExpanded.contains(group) : true;
 
             LinearLayout card = UiKit.card(host);
             UiKit.pad(host, card, 12, 10, 10);
@@ -454,14 +571,17 @@ final class PageExtract extends Page {
             head.setPadding(0, UiKit.dp(host, 2), 0, UiKit.dp(host, 2));
             TextView caret = UiKit.text(host, expanded ? "▾" : "▸", Theme.onSurfaceVariant, 14f);
             head.addView(caret, UiKit.wrap(host, 0, 8));
-            head.addView(UiKit.rowTitle(host,
-                    groupLabel(group) + "（" + apps.size() + (selectedIn(apps) > 0
-                            ? "，已选 " + selectedIn(apps) : "") + "）"), UiKit.weight(host, 1f, 0, 0));
+            String headText = label + "（" + shown.size() + (selectedIn(shown) > 0
+                    ? "，已选 " + selectedIn(shown) : "") + "）";
+            if (!q.isEmpty() && groupHit) {
+                headText = "🔍 " + headText;
+            }
+            head.addView(UiKit.rowTitle(host, headText), UiKit.weight(host, 1f, 0, 0));
             head.addView(UiKit.mini(host, "整组选/取消", new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
-                    boolean all = selectedIn(apps) == apps.size();
-                    for (AppItem a : apps) {
+                    boolean all = selectedIn(shown) == shown.size();
+                    for (AppItem a : shown) {
                         a.checked = !all;
                     }
                     rebuildList();
@@ -480,12 +600,69 @@ final class PageExtract extends Page {
             card.addView(head);
 
             if (expanded) {
-                for (final AppItem it : apps) {
-                    card.addView(buildRow(it));
+                for (final AppItem it : shown) {
+                    final View row = buildRow(it);
+                    final boolean isMatch = !q.isEmpty()
+                            && (groupHit || hitItem(it, q));
+                    if (isMatch) {
+                        final int idx = mMatchViews.size();
+                        if (idx == mMatchIdx) {
+                            row.setBackground(UiKit.round(host,
+                                    Theme.dark ? 0x6658A85C : 0x552E7D32, Theme.R_SMALL));
+                            mCurrentRow = row;
+                        }
+                        mMatchViews.add(row);
+                    }
+                    card.addView(row);
                 }
             }
             mList.addView(card, UiKit.full(host, 0, 8));
         }
+
+        if (mMatchViews.isEmpty() && !q.isEmpty()) {
+            TextView empty = UiKit.text(host, "没有命中「" + q + "」的分组或应用",
+                    Theme.onSurfaceVariant, 12f);
+            mList.addView(empty, UiKit.full(host, 8, 8));
+        }
+        updateSearchInfo(q);
+        if (mCurrentRow != null) {
+            final View r = mCurrentRow;
+            host.H.post(new Runnable() {
+                @Override
+                public void run() {
+                    r.requestRectangleOnScreen(
+                            new android.graphics.Rect(0, 0, r.getWidth(), r.getHeight()), false);
+                }
+            });
+        }
+    }
+
+    private void updateSearchInfo(String q) {
+        if (mSearchInfo == null) {
+            return;
+        }
+        if (q == null || q.isEmpty()) {
+            mSearchInfo.setText("");
+            return;
+        }
+        int n = mMatchViews.size();
+        if (n == 0) {
+            mSearchInfo.setText("没有匹配项");
+            return;
+        }
+        int cur = mMatchIdx < 0 ? 0 : mMatchIdx;
+        mSearchInfo.setText("命中 " + n + " 项 · 当前第 " + (cur + 1) + " 项（↑ / ↓ 跳转）");
+    }
+
+    /** 在命中项之间跳转：delta = -1 上一个，+1 下一个（循环）。 */
+    private void jumpMatch(int delta) {
+        int n = mMatchViews.size();
+        if (n == 0) {
+            host.toast(query().isEmpty() ? "先输入搜索词" : "没有匹配项");
+            return;
+        }
+        mMatchIdx = ((mMatchIdx + delta) % n + n) % n;
+        rebuildList();
     }
 
     private View buildRow(final AppItem it) {
@@ -638,13 +815,16 @@ final class PageExtract extends Page {
         final String uriStr = prefs().getString(KEY_URI, null);
         final String template = mNaming.getText().toString().trim();
         final boolean perGroup = mPerGroup.isChecked();
+        final boolean zip = mZip != null && mZip.isChecked();
         prefs().edit().putString(KEY_NAMING, template)
-                .putBoolean(KEY_PER_GROUP, perGroup).apply();
+                .putBoolean(KEY_PER_GROUP, perGroup)
+                .putBoolean(KEY_ZIP, zip).apply();
         mExtracting = true;
         mLog.setText("");
         appendLog("开始提取 " + selected.size() + " 个应用…");
         appendLog("目标：" + basePath() + (uriStr == null ? "" : "（SAF 备用）")
-                + (perGroup ? " · 每个分组一个子文件夹" : ""));
+                + (zip ? " · 打包成一个 zip"
+                : (perGroup ? " · 每个分组一个子文件夹" : "")));
 
         new Thread(new Runnable() {
             @Override
@@ -652,6 +832,46 @@ final class PageExtract extends Page {
                 int ok = 0;
                 int fail = 0;
                 int idx = 0;
+
+                // ---------- 打包成一个 zip ----------
+                if (zip) {
+                    File tmp = new File(host.getCacheDir(),
+                            "llb_extract_" + System.currentTimeMillis() + ".zip");
+                    try {
+                        ok = buildZip(tmp, selected, perGroup, template);
+                        String stamp = new java.text.SimpleDateFormat("yyyyMMdd_HHmmss",
+                                java.util.Locale.US).format(new java.util.Date());
+                        String zipName = "桌面布局_APK_" + stamp + ".zip";
+                        String where = writeTo(uriStr, tmp, zipName, null, null);
+                        appendLog("✓ zip 已生成：" + zipName + "（"
+                                + String.format(java.util.Locale.US, "%.1f", tmp.length() / 1048576.0)
+                                + " MB）");
+                        if (where != null && !where.isEmpty()) {
+                            appendLog("   " + where);
+                        }
+                        int total = selected.size();
+                        fail = total - ok;
+                    } catch (Throwable t) {
+                        appendLog("✗ 打包失败：" + shortErr(t));
+                        fail = selected.size();
+                        ok = 0;
+                    } finally {
+                        //noinspection ResultOfMethodCallIgnored
+                        tmp.delete();
+                    }
+                    final String doneZip = "打包完成：成功 " + ok + "，失败 " + fail;
+                    appendLog(doneZip);
+                    host.H.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            mExtracting = false;
+                            host.toast(doneZip);
+                            mOutText.setText(outLabel());
+                        }
+                    });
+                    return;
+                }
+
                 for (AppItem it : selected) {
                     idx++;
                     try {
@@ -685,6 +905,71 @@ final class PageExtract extends Page {
                 });
             }
         }, "llb-extract").start();
+    }
+
+    /**
+     * 把选中的应用打成一个 zip。
+     *
+     * <p>目录结构与「每个分组建独立文件夹」开关一致：开了就 {@code 分组名/文件名.apk}，
+     * 关了就全平铺。重名自动加 {@code _2、_3}。
+     */
+    private int buildZip(File out, List<AppItem> selected, boolean perGroup, String template)
+            throws Exception {
+        java.util.zip.ZipOutputStream zos = new java.util.zip.ZipOutputStream(
+                new java.io.BufferedOutputStream(new java.io.FileOutputStream(out)));
+        java.util.HashSet<String> used = new java.util.HashSet<String>();
+        int ok = 0;
+        int idx = 0;
+        try {
+            for (AppItem it : selected) {
+                idx++;
+                try {
+                    String name = buildFileName(template, it, idx);
+                    String apkPath = resolveApk(it.pkg);
+                    if (apkPath == null) {
+                        appendLog("✗ " + it.title + "：找不到 APK");
+                        continue;
+                    }
+                    String entry = (perGroup ? groupDirName(it.groupKey) + "/" : "") + name;
+                    String uniq = entry;
+                    int dup = 2;
+                    while (!used.add(uniq)) {
+                        uniq = entry.endsWith(".apk")
+                                ? entry.substring(0, entry.length() - 4) + "_" + (dup++) + ".apk"
+                                : entry + "_" + (dup++);
+                    }
+                    appendLog("+ " + uniq);
+                    zos.putNextEntry(new java.util.zip.ZipEntry(uniq));
+                    copyFileTo(new File(apkPath), zos);
+                    zos.closeEntry();
+                    ok++;
+                } catch (Throwable t) {
+                    appendLog("✗ " + it.title + "：" + shortErr(t));
+                }
+            }
+        } finally {
+            try {
+                zos.close();
+            } catch (Throwable ignored) {
+            }
+        }
+        return ok;
+    }
+
+    private static void copyFileTo(File src, java.io.OutputStream os) throws Exception {
+        java.io.FileInputStream in = new java.io.FileInputStream(src);
+        try {
+            byte[] buf = new byte[64 * 1024];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                os.write(buf, 0, n);
+            }
+        } finally {
+            try {
+                in.close();
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     private static String shortErr(Throwable t) {
@@ -977,7 +1262,10 @@ final class PageExtract extends Page {
         StringBuilder sb = new StringBuilder("目标目录：").append(p);
         boolean per = mPerGroup != null ? mPerGroup.isChecked()
                 : prefs().getBoolean(KEY_PER_GROUP, true);
-        if (per) {
+        boolean zip = mZip != null ? mZip.isChecked() : prefs().getBoolean(KEY_ZIP, false);
+        if (zip) {
+            sb.append("／桌面布局_APK_时间.zip");
+        } else if (per) {
             sb.append("／<分组名>");
         }
         if (saf != null && !saf.isEmpty()) {

@@ -137,7 +137,20 @@ need "门禁里选完即通过"          src/com/su/launcherlayout/MainActivity.
 need "桥活了自动补同步"          src/com/su/launcherlayout/BaseActivity.java "syncRootToBridge"
 need "设置页也落盘"              src/com/su/launcherlayout/PageSettings.java "host.applyRoot(p);"
 
+echo "== v1.6.0：提取页搜索 + zip 打包 + 未命名文件夹 =="
+need "搜索框"                    src/com/su/launcherlayout/PageExtract.java "搜索：应用名 / 包名 / 文件夹名"
+need "搜索命中计数"              src/com/su/launcherlayout/PageExtract.java "命中 \" + n + \" 项"
+need "上一个/下一个跳转"          src/com/su/launcherlayout/PageExtract.java "jumpMatch"
+need "搜索按包名/名称/文件夹名"   src/com/su/launcherlayout/PageExtract.java "hitItem"
+need "命中高亮"                  src/com/su/launcherlayout/PageExtract.java "mCurrentRow"
+need "搜索时自动展开"            src/com/su/launcherlayout/PageExtract.java "搜索时自动展开"
+need "zip 开关"                  src/com/su/launcherlayout/PageExtract.java "打包成一个 zip"
+need "zip 构建"                  src/com/su/launcherlayout/PageExtract.java "buildZip"
+need "zip 重名保护"              src/com/su/launcherlayout/PageExtract.java "used.add(uniq)"
+need "未命名文件夹(不再用id)"     src/com/su/launcherlayout/BackupEngine.java "未命名文件夹"
+
 echo "== 恶意回退检查（不该再出现的旧代码）=="
+forbid "不再拿数据库 id 当文件夹名" "\"文件夹 \" + fid"
 forbid "不再限制「不放 Download」"   "不要放 Download"
 forbid "不再限制只能内部存储"        "只允许手机内部存储"
 for f in PageHome PageExtract PageBackup PageSettings; do

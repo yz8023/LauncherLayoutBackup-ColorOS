@@ -1949,7 +1949,10 @@ final class BackupEngine {
             for (Long fid : folderIds) {
                 FavRow f = byId.get(fid);
                 String name = (f != null && f.title != null && !f.title.trim().isEmpty())
-                        ? f.title.trim() : ("文件夹 " + fid);
+                        // 桌面上没命名的文件夹（ColorOS 的「自动文件夹」）title 是空的。
+                        // 以前拿数据库 id 顶上，就变成「文件夹1459」这种看不懂的名字；
+                        // 现在统一叫「未命名文件夹」，同名由界面按屏号/序号区分。
+                        ? f.title.trim() : "未命名文件夹";
                 groupName.put(String.valueOf(fid), name);
                 groupOrder.put(String.valueOf(fid),
                         new int[]{f == null ? 0 : f.screen, f == null ? 0 : f.cellY,
