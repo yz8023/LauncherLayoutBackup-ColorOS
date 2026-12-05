@@ -1,0 +1,541 @@
+package com.su.launcherlayout;
+
+import android.content.Context;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
+import android.os.Handler;
+import android.os.Looper;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+
+import io.github.libxposed.service.XposedService;
+import io.github.libxposed.service.XposedServiceHelper;
+
+/**
+ * 作用域（scope）自动授予。
+ *
+ * <p>两条路，按顺序尝试：
+ *
+ * <ol>
+ *   <li><b>框架服务（首选，官方支持）</b><br>
+ *       libxposed Service API：{@link XposedServiceHelper} 绑定框架下发的
+ *       {@link XposedService}，再调用 {@link XposedService#requestScope}。
+ *       框架会弹一个确认框，用户点允许即可 —— 这是唯一被 LSPosed 承认的写法，
+ *       管理器那边也会同步显示。旧的 LSPosed 没有这个服务，{@code service == null}。</li>
+ *
+ *   <li><b>root 直改配置库（兜底）</b><br>
+ *       用户已明确授权 root。做法：把 {@code /data/adb/lspd/config/modules_config.db}
+ *       用 root 拷到本 App 私有目录 → 用 App 自带的 SQLite 打开 → 确保
+ *       {@code modules.enabled=1} 并往 {@code scope} 里插入桌面包 →
+ *       原样拷回（保留属主/权限/上下文）。改之前一定先备份，路径写进日志。</li>
+ * </ol>
+ *
+ * <p><b>只读原则</b>：除兜底路径外不碰框架文件；兜底路径失败会尽量还原备份。
+ */
+final class ScopeManager {
+
+    private ScopeManager() {
+    }
+
+    /** 结果回调，永远在主线程。 */
+    interface Callback {
+        void done(boolean ok, String summary);
+    }
+
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+
+    /** LSPosed 配置库（新版 LSPosed 一直是这个位置）。 */
+    static final String LSPD_DB = "/data/adb/lspd/config/modules_config.db";
+
+    private static volatile XposedService sService;
+    private static volatile boolean sRegistered;
+
+    // ------------------------------------------------------------------ 服务绑定
+
+    /** 在 Application.onCreate 里调一次；也可以重复调，内部幂等。 */
+    static synchronized void ensure() {
+        if (sRegistered) {
+            return;
+        }
+        sRegistered = true;
+        try {
+            XposedServiceHelper.registerListener(new XposedServiceHelper.OnServiceListener() {
+                @Override
+                public void onServiceBind(XposedService service) {
+                    sService = service;
+                    UiLog.log("🔗 已连上框架服务（作用域申请可用）");
+                }
+
+                @Override
+                public void onServiceDied(XposedService service) {
+                    if (sService == service) {
+                        sService = null;
+                    }
+                }
+            });
+        } catch (Throwable t) {
+            UiLog.log("框架服务不可用：" + t);
+        }
+    }
+
+    static XposedService service() {
+        return sService;
+    }
+
+    /** 框架服务的自述（给界面显示用）。 */
+    static String describe() {
+        XposedService s = sService;
+        if (s == null) {
+            return "未连接（旧版 LSPosed 或模块未启用）";
+        }
+        try {
+            return s.getFrameworkName() + " " + s.getFrameworkVersion()
+                    + " · service API " + s.getApiVersion();
+        } catch (Throwable t) {
+            return "已连接（版本读取失败: " + t.getClass().getSimpleName() + "）";
+        }
+    }
+
+    // ------------------------------------------------------------------ 一键申请
+
+    /**
+     * 一键申请桌面作用域。后台线程执行（内部会阻塞等框架回调）。
+     *
+     * @param target 桌面包名
+     * @param cb     主线程回调
+     */
+    static void autoGrantAsync(final Context c, final String target, final Callback cb) {
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final String[] res = new String[2];
+                boolean ok;
+                try {
+                    res[0] = grant(c, target);
+                    ok = true;
+                } catch (Throwable t) {
+                    res[0] = "申请失败：" + t.getClass().getSimpleName()
+                            + (t.getMessage() == null ? "" : "（" + t.getMessage() + "）");
+                    ok = false;
+                }
+                final boolean fok = ok;
+                MAIN.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        cb.done(fok, res[0]);
+                    }
+                });
+            }
+        }, "llb-scope").start();
+    }
+
+    /** 同步执行：先框架服务，再 root 兜底。返回给人看的说明。 */
+    private static String grant(Context c, String target) {
+        StringBuilder log = new StringBuilder();
+        ensure();
+
+        // ---------- 1) 框架服务 ----------
+        XposedService s = sService;
+        if (s != null) {
+            try {
+                List<String> now = s.getScope();
+                if (now != null && containsIgnoreCase(now, target)) {
+                    return "✅ 「" + target + "」已经在作用域里（框架服务确认），无需重复申请";
+                }
+                log.append("框架服务：提交申请…\n");
+                String r = requestViaService(s, target);
+                if (r != null) {
+                    return r;
+                }
+                log.append("框架服务：未拿到批准结果，改用 root 直写配置库\n");
+            } catch (Throwable t) {
+                log.append("框架服务不可用（").append(t.getClass().getSimpleName())
+                        .append("），改用 root 直写配置库\n");
+            }
+        } else {
+            log.append("框架服务未连接（旧版 LSPosed 不支持申请接口），改用 root 直写配置库\n");
+        }
+
+        // ---------- 2) root 兜底 ----------
+        return log + grantViaRoot(c, target);
+    }
+
+    /** 走框架服务申请，成功后返回说明；失败返回 null。 */
+    private static String requestViaService(final XposedService s, final String target) throws Exception {
+        final CountDownLatch latch = new CountDownLatch(1);
+        final List<String> approved = new ArrayList<>();
+        final String[] fail = new String[1];
+        List<String> ask = new ArrayList<>();
+        ask.add(target);
+        s.requestScope(ask, new XposedService.OnScopeEventListener() {
+            @Override
+            public void onScopeRequestApproved(List<String> result) {
+                if (result != null) {
+                    approved.addAll(result);
+                }
+                latch.countDown();
+            }
+
+            @Override
+            public void onScopeRequestFailed(String message) {
+                fail[0] = message == null ? "框架拒绝" : message;
+                latch.countDown();
+            }
+        });
+        boolean done = latch.await(25, TimeUnit.SECONDS);
+        if (!done) {
+            return null;
+        }
+        if (fail[0] != null) {
+            UiLog.log("框架拒绝作用域申请：" + fail[0]);
+            return null;
+        }
+        UiLog.log("✅ 框架已批准作用域：" + approved);
+        return "✅ 框架已批准「" + target + "」的作用域。\n请点「重启桌面进程」让它生效，再「重新检测全部」。";
+    }
+
+    private static boolean containsIgnoreCase(List<String> list, String v) {
+        for (String s : list) {
+            if (s != null && s.equalsIgnoreCase(v)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // ------------------------------------------------------------------ root 直改
+
+    /**
+     * 直接改 LSPosed 配置库（root）。全程在私有目录里操作，
+     * 只在最后一步把文件拷回去，失败会还原备份。
+     */
+    private static String grantViaRoot(Context c, String target) {
+        StringBuilder sb = new StringBuilder();
+        if (!Diag.suAvailable()) {
+            return sb + "❌ 拿不到 root，无法直改配置库。\n"
+                    + "请先在 KernelSU / Magisk 里给本 App 授权，再用上面的框架服务方式申请。";
+        }
+        String probe = Diag.su("ls -l '" + LSPD_DB + "' 2>&1").trim();
+        if (probe.isEmpty() || probe.contains("No such file")) {
+            return sb + "❌ 找不到 LSPosed 配置库：" + LSPD_DB + "\n"
+                    + "可能不是 LSPosed（或换了存储位置），请在管理器里手动勾作用域。";
+        }
+        sb.append("配置库：").append(probe).append('\n');
+
+        String work = c.getFilesDir().getAbsolutePath() + "/lspd";
+        String name = "work.db";
+        try {
+            Diag.su("rm -rf '" + work + "' && mkdir -p '" + work + "'");
+            // 连 -wal / -shm 一起拷（有 WAL 时只拷主库会丢最新内容）
+            String cp = Diag.su("cd '" + work + "' && cp -f '" + LSPD_DB + "' " + name
+                    + " ; [ -f '" + LSPD_DB + "-wal' ] && cp -f '" + LSPD_DB + "-wal' " + name + "-wal ; "
+                    + "[ -f '" + LSPD_DB + "-shm' ] && cp -f '" + LSPD_DB + "-shm' " + name + "-shm ; "
+                    + "chmod 666 '" + work + "'/* ; ls '" + work + "'").trim();
+            if (!new File(work, name).exists()) {
+                return sb + "❌ 拷贝配置库失败：" + cp;
+            }
+            sb.append("已拷到私有目录：").append(cp.replace('\n', ' ')).append('\n');
+
+            String owner = Diag.su("stat -c '%U:%G %a' '" + LSPD_DB + "' 2>/dev/null").trim();
+            sb.append("原属主/权限：").append(owner.isEmpty() ? "?" : owner).append('\n');
+
+            // 备份到配置目录 + Download（两份）
+            String stamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
+            String bakInPlace = LSPD_DB + ".llb_bak_" + stamp;
+            String bakDownload = "/storage/emulated/0/Download/llb_lspd_modules_config_" + stamp + ".db";
+            Diag.su("cp -f '" + LSPD_DB + "' '" + bakInPlace + "' && chmod 600 '" + bakInPlace + "'");
+            Diag.su("mkdir -p /storage/emulated/0/Download && cp -f '" + LSPD_DB + "' '"
+                    + bakDownload + "' && chmod 644 '" + bakDownload + "'");
+            sb.append("已备份：").append(bakInPlace).append("\n        ").append(bakDownload).append('\n');
+            UiLog.log("🛟 LSPosed 配置已备份：" + bakInPlace);
+
+            // 改库
+            String changed = modify(c, new File(work, name), target);
+            sb.append(changed).append('\n');
+            if (changed.startsWith("✗") || changed.startsWith("❌")) {
+                return sb.toString();
+            }
+
+            // 拷回
+            String put = Diag.su("cp -f '" + work + "/" + name + "' '" + LSPD_DB + "'"
+                    + " && rm -f '" + LSPD_DB + "-wal' '" + LSPD_DB + "-shm'"
+                    + " && chown " + (owner.isEmpty() ? "root:root" : owner.split(" ")[0])
+                    + " '" + LSPD_DB + "'"
+                    + " && chmod " + (owner.split(" ").length > 1 ? owner.split(" ")[1] : "660")
+                    + " '" + LSPD_DB + "'"
+                    + " && (restorecon '" + LSPD_DB + "' 2>/dev/null; true)"
+                    + " && touch '/data/adb/lspd/config' 2>/dev/null; echo PUT_OK").trim();
+            if (!put.contains("PUT_OK")) {
+                sb.append("❌ 拷回失败：").append(put).append('\n')
+                        .append("已尝试还原：")
+                        .append(Diag.su("cp -f '" + bakInPlace + "' '" + LSPD_DB + "' && echo RESTORED").trim());
+                return sb.toString();
+            }
+            // 回读校验
+            String back = Diag.su("cp -f '" + LSPD_DB + "' '" + work + "/check.db' && chmod 666 '" + work
+                    + "/check.db' >/dev/null 2>&1; echo OK").trim();
+            String verify = back.contains("OK") ? verifyScope(new File(work, "check.db"), target) : "（无法回读校验）";
+            sb.append("回读校验：").append(verify).append('\n');
+            Diag.su("rm -rf '" + work + "'");
+
+            sb.append("\n👉 下一步：点「重启桌面进程」，再「重新检测全部」。\n")
+                    .append("若还是不行，重启手机一次（LSPosed 守护进程开机才重读配置）。\n")
+                    .append("想反悔：把 ").append(bakInPlace).append(" 拷回原名即可。");
+            return sb.toString();
+        } catch (Throwable t) {
+            Diag.su("rm -rf '" + work + "'");
+            return sb + "❌ root 直改失败：" + t;
+        }
+    }
+
+    /** 往私有副本里写入 enabled=1 + scope 一行。返回结果文本。 */
+    private static String modify(Context c, File dbFile, String target) {
+        SQLiteDatabase db = null;
+        try {
+            db = SQLiteDatabase.openDatabase(dbFile.getAbsolutePath(), null,
+                    SQLiteDatabase.OPEN_READWRITE);
+            String mid = Const.MODULE_PKG;
+
+            List<String> tables = tables(db);
+            StringBuilder sb = new StringBuilder();
+            sb.append("库内表：").append(tables).append('\n');
+            if (!tables.contains("modules") || !tables.contains("scope")) {
+                return "❌ 这不是预期的 LSPosed 配置库（缺 modules / scope 表），已放弃写入";
+            }
+
+            // 1) modules：确保本模块那行存在且 enabled=1
+            List<String> mcols = columns(db, "modules");
+            String enabledCol = pick(mcols, "enabled", "enable");
+            String midCol = pick(mcols, "mid", "module", "module_pkg_name", "pkg");
+            if (midCol == null) {
+                return "❌ modules 表里找不到模块名列：" + mcols;
+            }
+            boolean rowExists = false;
+            Cursor mc = null;
+            try {
+                mc = db.rawQuery("SELECT " + (enabledCol == null ? "*" : enabledCol)
+                        + " FROM modules WHERE " + midCol + "=?", new String[]{mid});
+                rowExists = mc.moveToFirst();
+            } finally {
+                if (mc != null) {
+                    mc.close();
+                }
+            }
+            if (!rowExists) {
+                android.content.ContentValues cv = new android.content.ContentValues();
+                cv.put(midCol, mid);
+                if (enabledCol != null) {
+                    cv.put(enabledCol, 1);
+                }
+                db.insertWithOnConflict("modules", null, cv, SQLiteDatabase.CONFLICT_IGNORE);
+                sb.append("modules：新增 ").append(mid).append(" 行并启用到 1\n");
+            } else if (enabledCol != null) {
+                android.content.ContentValues cv = new android.content.ContentValues();
+                cv.put(enabledCol, 1);
+                db.update("modules", cv, midCol + "=?", new String[]{mid});
+                sb.append("modules：已确保启用（").append(enabledCol).append("=1）\n");
+            } else {
+                sb.append("modules：已有行（表里没有 enabled 列，跳过）\n");
+            }
+
+            // 2) scope：插入桌面包
+            List<String> scols = columns(db, "scope");
+            String sMid = pick(scols, "mid", "module", "module_pkg_name", "module_pkg");
+            String sPkg = pick(scols, "app_pkg_name", "package_name", "pkg_name", "pkg", "app_pkg");
+            if (sMid == null || sPkg == null) {
+                return "❌ scope 表结构不认识（列：" + scols + "），已放弃写入";
+            }
+            if (hasScopeRow(db, sMid, sPkg, mid, target)) {
+                sb.append("scope：已存在 「").append(target).append("」，无需写入\n");
+                return sb.toString();
+            }
+            android.content.ContentValues scv = new android.content.ContentValues();
+            for (String col : scols) {
+                if (col.equals(sMid)) {
+                    scv.put(col, mid);
+                } else if (col.equals(sPkg)) {
+                    scv.put(col, target);
+                } else if (col.toLowerCase(Locale.US).contains("user")) {
+                    scv.put(col, android.os.Process.myUid() / 100000);
+                } else {
+                    scv.putNull(col);
+                }
+            }
+            db.insertWithOnConflict("scope", null, scv, SQLiteDatabase.CONFLICT_IGNORE);
+            sb.append("scope：已写入 「").append(target).append("」\n");
+            return sb.toString();
+        } catch (Throwable t) {
+            return "❌ 写库异常：" + t;
+        } finally {
+            if (db != null) {
+                try {
+                    db.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    private static String verifyScope(File f, String target) {
+        SQLiteDatabase db = null;
+        try {
+            db = SQLiteDatabase.openDatabase(f.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY);
+            List<String> scols = columns(db, "scope");
+            String sMid = pick(scols, "mid", "module", "module_pkg_name", "module_pkg");
+            String sPkg = pick(scols, "app_pkg_name", "package_name", "pkg_name", "pkg", "app_pkg");
+            if (sMid == null || sPkg == null) {
+                return "表结构不认识";
+            }
+            return hasScopeRow(db, sMid, sPkg, Const.MODULE_PKG, target)
+                    ? "已确认库里有 「" + target + "」" : "写回后没查到，可能被守护进程覆盖";
+        } catch (Throwable t) {
+            return "读取失败：" + t;
+        } finally {
+            if (db != null) {
+                try {
+                    db.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    private static boolean hasScopeRow(SQLiteDatabase db, String midCol, String pkgCol,
+                                       String mid, String target) {
+        Cursor cu = null;
+        try {
+            cu = db.rawQuery("SELECT 1 FROM scope WHERE " + midCol + "=? AND " + pkgCol + "=? LIMIT 1",
+                    new String[]{mid, target});
+            return cu.moveToFirst();
+        } catch (Throwable t) {
+            return false;
+        } finally {
+            if (cu != null) {
+                cu.close();
+            }
+        }
+    }
+
+    private static List<String> tables(SQLiteDatabase db) {
+        List<String> out = new ArrayList<>();
+        Cursor cu = null;
+        try {
+            cu = db.rawQuery("SELECT name FROM sqlite_master WHERE type='table'", null);
+            while (cu.moveToNext()) {
+                String n = cu.getString(0);
+                if (n != null && !n.startsWith("sqlite_")) {
+                    out.add(n);
+                }
+            }
+        } finally {
+            if (cu != null) {
+                cu.close();
+            }
+        }
+        return out;
+    }
+
+    private static List<String> columns(SQLiteDatabase db, String table) {
+        List<String> out = new ArrayList<>();
+        Cursor cu = null;
+        try {
+            cu = db.rawQuery("PRAGMA table_info(\"" + table + "\")", null);
+            while (cu.moveToNext()) {
+                out.add(cu.getString(cu.getColumnIndexOrThrow("name")));
+            }
+        } finally {
+            if (cu != null) {
+                cu.close();
+            }
+        }
+        return out;
+    }
+
+    private static String pick(List<String> cols, String... candidates) {
+        for (String cand : candidates) {
+            for (String col : cols) {
+                if (col.equalsIgnoreCase(cand)) {
+                    return col;
+                }
+            }
+        }
+        return null;
+    }
+
+    // ------------------------------------------------------------------ 备用
+
+    /** 把配置库备份拷回原处（万一写坏了用）。 */
+    static String restoreLatestBackup() {
+        String ls = Diag.su("ls -t /data/adb/lspd/config/modules_config.db.llb_bak_* 2>/dev/null | head -1").trim();
+        if (ls.isEmpty()) {
+            return "没有找到备份";
+        }
+        String r = Diag.su("cp -f '" + ls + "' '" + LSPD_DB + "' && rm -f '" + LSPD_DB
+                + "-wal' '" + LSPD_DB + "-shm' && echo OK").trim();
+        return r.contains("OK") ? "已从 " + ls + " 还原" : "还原失败：" + r;
+    }
+
+    /** 读一次作用域（用于诊断文本，失败返回空表）。 */
+    static List<String> currentScope() {
+        XposedService s = sService;
+        if (s == null) {
+            return new ArrayList<>();
+        }
+        try {
+            List<String> l = s.getScope();
+            return l == null ? new ArrayList<String>() : l;
+        } catch (Throwable t) {
+            return new ArrayList<>();
+        }
+    }
+
+    /** 供诊断用：把当前作用域写进一段文本。 */
+    static String scopeSummary() {
+        XposedService s = sService;
+        if (s == null) {
+            return "框架服务未连接（无法读取作用域；用 root 直读配置库的方式见下）";
+        }
+        try {
+            return s.getScope().toString();
+        } catch (Throwable t) {
+            return "读取失败：" + t;
+        }
+    }
+
+    /** 未被使用但保留：把文件拷进私有目录的小工具（部分机型 su 输出被裁剪时用）。 */
+    private static boolean copyViaJava(File src, File dst) {
+        FileInputStream in = null;
+        FileOutputStream out = null;
+        try {
+            in = new FileInputStream(src);
+            out = new FileOutputStream(dst);
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                out.write(buf, 0, n);
+            }
+            return true;
+        } catch (Throwable t) {
+            return false;
+        } finally {
+            try {
+                if (in != null) {
+                    in.close();
+                }
+                if (out != null) {
+                    out.close();
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+}

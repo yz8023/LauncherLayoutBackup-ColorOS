@@ -71,7 +71,19 @@ final class UiLog {
     }
 
     static void render() {
-        if (sView == null) {
+        final TextView v = sView;
+        if (v == null) {
+            return;
+        }
+        // 诊断 / 作用域这些活都在后台线程跑，直接 setText 会崩：
+        // 「Only the original thread that created a view hierarchy can touch its views」。
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            v.post(new Runnable() {
+                @Override
+                public void run() {
+                    render();
+                }
+            });
             return;
         }
         StringBuilder sb = new StringBuilder();

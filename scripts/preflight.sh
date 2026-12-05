@@ -43,6 +43,20 @@ need "门禁通过记忆"              src/com/su/launcherlayout/MainActivity.ja
 need "手动重新检查入口"           src/com/su/launcherlayout/MainActivity.java "recheckGate"
 need "设置页唯一重启入口"          src/com/su/launcherlayout/PageSettings.java "重启桌面进程"
 
+echo "== 作用域自动授权 / 一键适配（v1.4.0）=="
+need "libxposed 服务监听"        src/com/su/launcherlayout/ScopeManager.java "XposedServiceHelper.registerListener"
+need "框架侧申请作用域"          src/com/su/launcherlayout/ScopeManager.java "requestScope"
+need "root 兜底写配置库"         src/com/su/launcherlayout/ScopeManager.java "modules_config.db"
+need "写前备份"                  src/com/su/launcherlayout/ScopeManager.java "llb_bak_"
+need "Application 注册服务"      src/com/su/launcherlayout/LlbApp.java "ScopeManager.ensure"
+need "Manifest 声明 Application" AndroidManifest.xml "com.su.launcherlayout.LlbApp"
+need "Manifest 声明 XposedProvider" AndroidManifest.xml "com.su.launcherlayout.XposedService"
+need "检查页常驻一键申请作用域"    src/com/su/launcherlayout/MainActivity.java "一键申请作用域"
+need "检查页常驻重启桌面进程"      src/com/su/launcherlayout/MainActivity.java "重启桌面进程"
+need "首页一键获取适配信息"        src/com/su/launcherlayout/PageHome.java "一键获取适配信息"
+need "适配信息打包 zip"           src/com/su/launcherlayout/AdaptExport.java "llb_adapt_"
+need "service jar 进 dex"        build_linux.sh "SERVICE_JAR"
+
 echo "== 恶意回退检查（不该再出现的旧代码）=="
 for f in PageHome PageExtract PageBackup PageSettings; do
   if grep -q "重启桌面进程\", \"让模块注入" "src/com/su/launcherlayout/$f.java" 2>/dev/null; then

@@ -69,7 +69,7 @@ final class PageHome extends Page {
         bar.addView(more);
         c.addView(bar);
 
-        TextView sub = UiKit.text(host, "只备份排版数据，不含 APK",
+        TextView sub = UiKit.text(host, "只备份排版数据，不含 APK · v" + host.appVersion(),
                 Theme.onSurfaceVariant, 12.5f);
         sub.setPadding(0, UiKit.dp(host, 5), 0, 0);
         c.addView(sub);
@@ -173,6 +173,31 @@ final class PageHome extends Page {
         });
         ack.addView(ar);
         c.addView(ack, UiKit.full(host, 12, 0));
+
+        // ---------- 换机型 / 功能不生效时的一键适配 ----------
+        LinearLayout fixk = UiKit.card(host);
+        LinearLayout fixIn = UiKit.column(host);
+        UiKit.pad(host, fixIn, 16, 14, 14);
+        fixIn.addView(UiKit.sectionLabel(host, "功能不生效 / 换了机型"));
+        fixIn.addView(UiKit.rowSummary(host,
+                "一键打包适配信息到 Download：诊断报告 + LSPosed 配置库 + 桌面数据库原件 + 日志。"
+                        + "把 zip 发回即可适配（模块没注入也能用）。"));
+        LinearLayout fixBtns = UiKit.row(host);
+        fixBtns.addView(UiKit.tonal(host, "一键获取适配信息", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                host.exportAdapt();
+            }
+        }), UiKit.weight(host, 1f, 0, 5));
+        fixBtns.addView(UiKit.subtle(host, "重新走一遍检查", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                host.recheckGate();
+            }
+        }), UiKit.weight(host, 1f, 5, 0));
+        fixIn.addView(fixBtns, UiKit.full(host, 10, 0));
+        fixk.addView(fixIn);
+        c.addView(fixk, UiKit.full(host, 12, 0));
 
         // ---------- 删除前的安全备份（有才显示） ----------
         mGhostCard = UiKit.card(host);

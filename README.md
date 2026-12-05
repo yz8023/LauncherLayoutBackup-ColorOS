@@ -340,6 +340,23 @@ LauncherLayoutBackup-ColorOS/
 - `scripts/llb_diag.sh`：给别人用的只读诊断脚本（adb push 后 `su -c sh` 即可），
   输出同样的报告，换机型排障把文件发回就能适配。
 
+## 6.12 v1.4.0：作用域自动授权（框架服务 + root 兜底）、一键适配信息打包
+
+见 **[docs/作用域与适配包.md](docs/作用域与适配包.md)**。
+
+- **一键申请作用域**：接入 libxposed Service API —— LSPosed 通过本 App 的
+  `com.su.launcherlayout.XposedService` 把框架服务的 binder 交给模块（`LlbApp` 里注册监听），
+  点一下就能 `getScope()` / `requestScope(["系统桌面"])`，框架弹窗点允许即完成；
+  旧版 LSPosed 没有这个服务时，改用 **root 直写** `modules_config.db`
+  （拷副本 → 改 `modules.enabled` + `scope` 行 → 拷回并修属主/权限/上下文 → 回读校验），
+  **写前自动备份两份**（含 Download），结构不认识就放弃，不猜不硬写。
+- **检查页常驻一键修复**（不再「失败才出现」）：`一键申请作用域` / `重启桌面进程` /
+  `打开 LSPosed 管理器` / `一键获取适配信息`，并提供「申请完自动重启桌面 + 自动重新检测」。
+- **首页 / 设置 / 检查页都能一键获取适配信息**：打包成
+  `/sdcard/Download/llb_adapt_<型号>_<时间>.zip`，内含诊断报告、LSPosed 配置库原件、
+  桌面 databases 原件、getprop、包名清单、进程表、日志 —— **模块没注入也能打包**。
+- 版本号显示在检查页与首页副标题上，装没装上新版一眼就能看出来。
+
 ## 7. 已知边界（请先读）
 
 - **关机前备份是尽力而为**。`ACTION_SHUTDOWN` 是系统保护广播，

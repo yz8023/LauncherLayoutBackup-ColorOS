@@ -1,5 +1,7 @@
 package com.su.launcherlayout;
 
+import android.app.AlertDialog;
+import android.content.DialogInterface;
 import android.graphics.PorterDuff;
 import android.view.Gravity;
 import android.view.View;
@@ -345,7 +347,7 @@ public final class MainActivity extends BaseActivity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         box.addView(UiKit.pageTitle(this, "使用前检查"));
-        box.addView(UiKit.rowSummary(this, "三项全部通过后自动进入主界面"));
+        box.addView(UiKit.rowSummary(this, "三项全部通过后自动进入主界面 · v" + appVersion()));
         box.addView(new View(this), UiKit.full(this, 8, 0));
 
         // 1) Root 授权
@@ -388,9 +390,29 @@ public final class MainActivity extends BaseActivity {
         dirCard.addView(mGateDirButton, UiKit.full(this, 8, 0));
         box.addView(dirCard, UiKit.full(this, 0, 10));
 
-        mGateFixRow = UiKit.row(this);
-        mGateFixRow.setVisibility(View.GONE);
-        mGateFixRow.addView(UiKit.filled(this, "打开 LSPosed 授予作用域", new View.OnClickListener() {
+        // ---------- 一键修复（常驻，不藏在「检查失败才出现」里） ----------
+        box.addView(UiKit.sectionLabel(this, "一键修复"), UiKit.full(this, 6, 4));
+        mGateFixRow = UiKit.column(this);
+
+        LinearLayout fixRow1 = UiKit.row(this);
+        fixRow1.addView(UiKit.filled(this, "一键申请作用域", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                grantScopeFix();
+            }
+        }), UiKit.weight(this, 1f, 0, 5));
+        fixRow1.addView(UiKit.subtle(this, "重启桌面进程", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                UiLog.log("▶ 重启桌面进程（让作用域生效）");
+                restartLauncher();
+                toast("已发重启请求；没反应会自动提示用 root 强停");
+            }
+        }), UiKit.weight(this, 1f, 5, 0));
+        mGateFixRow.addView(fixRow1, UiKit.full(this, 6, 0));
+
+        LinearLayout fixRow2 = UiKit.row(this);
+        fixRow2.addView(UiKit.subtle(this, "打开 LSPosed 管理器", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 if (!LsposedHelper.openModulePage(MainActivity.this)) {
@@ -402,14 +424,19 @@ public final class MainActivity extends BaseActivity {
                 toast("在 LSPosed 里勾选「系统桌面」后回来点「重新检测全部」");
             }
         }), UiKit.weight(this, 1f, 0, 5));
-        mGateFixRow.addView(UiKit.subtle(this, "重启桌面进程", new View.OnClickListener() {
+        fixRow2.addView(UiKit.tonal(this, "一键获取适配信息", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                UiLog.log("▶ 重启桌面进程（让作用域生效）");
-                restartLauncher();
+                exportAdapt();
             }
         }), UiKit.weight(this, 1f, 5, 0));
-        box.addView(mGateFixRow, UiKit.full(this, 0, 8));
+        mGateFixRow.addView(fixRow2, UiKit.full(this, 6, 0));
+
+        mGateFixRow.addView(UiKit.text(this,
+                "「一键申请作用域」：先请框架服务直接批准，框架不支持就用 root 直写 LSPosed 配置库"
+                        + "（写前自动备份到 Download）。改完一定要重启桌面进程。",
+                Theme.onSurfaceVariant, 11f), UiKit.full(this, 6, 0));
+        box.addView(mGateFixRow, UiKit.full(this, 0, 4));
 
         box.addView(UiKit.filled(this, "重新检测全部", new View.OnClickListener() {
             @Override
@@ -424,12 +451,8 @@ public final class MainActivity extends BaseActivity {
         return gate;
     }
 
-    /** 第 2 项（LSPosed 作用域）没过时，给出「去授权 / 重启桌面」两个一键入口。 */
+    /** 第 2 项（LSPosed 作用域）没过时补一句「现在该点哪个」。按钮本身一直显示。 */
     private void showGateFix() {
-        if (mGateFixRow == null) {
-            return;
-        }
-        mGateFixRow.setVisibility(View.VISIBLE);
         if (mGateLsposedDetail != null) {
             mGateLsposedDetail.setText("桌面进程里没有本模块的代码。\n"
                     + "① 点下面「打开 LSPosed 授予作用域」，勾选「系统桌面（"
@@ -449,15 +472,88 @@ public final class MainActivity extends BaseActivity {
                 "… 检测中", "正在尝试 su（首次会弹出管理器授权，请点允许）…");
         setGateStatus(mGateLsposedStatus, mGateLsposedDetail,
                 "… 检测中", "正在联系桌面进程（" + Const.resolveTargetPkg(this) + "）…");
-        if (mGateFixRow != null) {
-            mGateFixRow.setVisibility(View.GONE);
-        }
         setGateStatus(mGateDirStatus, mGateDirDetail,
                 "… 检测中", "正在读取配置…");
         if (mGateDirButton != null) {
             mGateDirButton.setVisibility(View.GONE);
         }
         checkRootAsync();
+    }
+
+    /** 一键申请作用域：先框架服务，再 root 直写配置库（写前自动备份）。 */
+    void grantScopeFix() {
+        final String target = Const.resolveTargetPkg(this);
+        UiLog.log("▶ 一键申请作用域：" + target);
+        toast("正在申请作用域…（框架若弹窗请点允许）");
+        ScopeManager.autoGrantAsync(this, target, new ScopeManager.Callback() {
+            @Override
+            public void done(boolean ok, String summary) {
+                UiLog.log(summary);
+                new AlertDialog.Builder(MainActivity.this)
+                        .setTitle(ok ? "作用域已处理" : "没能自动完成")
+                        .setMessage(summary + "\n\n下一步：重启桌面进程 → 重新检测全部。")
+                        .setPositiveButton("重启桌面进程", new DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(DialogInterface d, int w) {
+                                restartaAndRecheck();
+                            }
+                        })
+                        .setNegativeButton("关闭", null)
+                        .show();
+            }
+        });
+    }
+
+    /** 重启桌面 + 稍后自动重新检测，省得用户自己找按钮。 */
+    private void restartaAndRecheck() {
+        UiLog.log("▶ 重启桌面进程（让作用域生效）");
+        restartLauncher();
+        H.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                startGateChecks();
+                request(Const.ACTION_INFO, null);
+            }
+        }, 2500);
+    }
+
+    /** 一键适配信息：收集 + 打包 zip 到 Download。 */
+    void exportAdapt() {
+        toast("正在打包（3~10 秒）…");
+        UiLog.log("▶ 一键获取适配信息");
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final String[] note = new String[1];
+                final String path = AdaptExport.export(MainActivity.this, note);
+                H.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (path == null) {
+                            UiLog.log("❌ 打包失败：" + note[0]);
+                            toast("打包失败：" + (note[0] == null ? "未知" : note[0]));
+                            return;
+                        }
+                        UiLog.log("📦 适配包: " + path);
+                        new AlertDialog.Builder(MainActivity.this)
+                                .setTitle("已打包")
+                                .setMessage(path + "\n\n把这个文件发回即可适配 / 定位问题。\n"
+                                        + "内含：诊断报告、LSPosed 配置库、桌面数据库原件、日志。")
+                                .setPositiveButton("知道了", null)
+                                .show();
+                    }
+                });
+            }
+        }, "llb-adapt").start();
+    }
+
+    /** 版本号，显示在检查页上，方便确认装的是哪一版。 */
+    String appVersion() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Throwable t) {
+            return "?";
+        }
     }
 
     private void checkRootAsync() {

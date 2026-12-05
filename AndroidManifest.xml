@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.su.launcherlayout"
-    android:versionCode="41"
-    android:versionName="1.3.1">
+    android:versionCode="42"
+    android:versionName="1.4.0">
 
     <!-- 分组提取：按包名查询应用信息（名称/版本/图标/APK 路径） -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
@@ -12,6 +12,7 @@
         android:targetSdkVersion="29" />
 
     <application
+        android:name="com.su.launcherlayout.LlbApp"
         android:allowBackup="false"
         android:description="@string/app_desc"
         android:hasCode="true"
@@ -29,5 +30,12 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- libxposed Service API：LSPosed 通过这个 ContentProvider 把框架服务的 binder
+             交给模块，模块才能读 / 申请作用域。authorities 必须是 <包名>.XposedService。 -->
+        <provider
+            android:name="io.github.libxposed.service.XposedProvider"
+            android:authorities="com.su.launcherlayout.XposedService"
+            android:exported="true" />
     </application>
 </manifest>

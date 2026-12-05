@@ -163,7 +163,13 @@ final class PageSettings extends Page {
             }
         }), UiKit.weight(host, 1f, 5, 0));
         restartIn.addView(rBtns, UiKit.full(host, 12, 0));
-        restartIn.addView(UiKit.subtle(host, "打开 LSPosed 授予作用域", new View.OnClickListener() {
+        restartIn.addView(UiKit.tonal(host, "一键申请作用域（自动 + root 兜底）", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                host.grantScopeFix();
+            }
+        }), UiKit.full(host, 8, 0));
+        restartIn.addView(UiKit.subtle(host, "打开 LSPosed 管理器手动勾选", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 if (!LsposedHelper.openModulePage(host)) {
@@ -172,7 +178,7 @@ final class PageSettings extends Page {
                     host.toast("勾选「系统桌面」后，回来点「重启桌面进程」");
                 }
             }
-        }), UiKit.full(host, 8, 0));
+        }), UiKit.full(host, 6, 0));
         restartIn.addView(UiKit.text(host,
                 "返回日志里会显示往返延迟：几十~几百 ms 属正常；长时间无回包说明桌面进程被冻结或模块未注入。",
                 Theme.onSurfaceVariant, 11f), UiKit.full(host, 10, 0));
@@ -223,13 +229,20 @@ final class PageSettings extends Page {
         }), UiKit.weight(host, 1f, 5, 0));
         dbgIn.addView(dbgBtns, UiKit.full(host, 10, 0));
         LinearLayout dbgBtns2 = UiKit.row(host);
-        dbgBtns2.addView(UiKit.tonal(host, "导出完整诊断文件（写到 Download）",
+        dbgBtns2.addView(UiKit.tonal(host, "导出诊断文本（.txt）",
                 new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
                         exportDiag();
                     }
-                }), UiKit.weight(host, 1f, 0, 0));
+                }), UiKit.weight(host, 1f, 0, 5));
+        dbgBtns2.addView(UiKit.filled(host, "一键获取适配信息（.zip）",
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        host.exportAdapt();
+                    }
+                }), UiKit.weight(host, 1f, 5, 0));
         dbgIn.addView(dbgBtns2, UiKit.full(host, 6, 0));
         dbgCard.addView(dbgIn);
         c.addView(dbgCard, UiKit.full(host, 8, 0));
@@ -293,6 +306,8 @@ final class PageSettings extends Page {
                 .append(Const.runtimePkg() != null ? ("（" + Const.runtimePkg() + "）") : "")
                 .append('\n');
         sb.append("最近 ping: ").append(BaseActivity.sLastPingMs >= 0 ? (BaseActivity.sLastPingMs + " ms") : "无回包/未测").append('\n');
+        sb.append("框架服务: ").append(ScopeManager.describe()).append('\n');
+        sb.append("作用域(服务读取): ").append(ScopeManager.scopeSummary()).append('\n');
         sb.append("备份目录: ").append(host.rootPath).append('\n');
         sb.append("当前网格: ").append(host.currentGrid).append('\n');
         sb.append("root: ").append(hasSu() ? "可用" : "不可用").append('\n');

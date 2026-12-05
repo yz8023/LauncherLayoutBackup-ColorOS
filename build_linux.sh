@@ -13,6 +13,11 @@ AAPT2="$SDK/build-tools/34.0.0/aapt2"
 D8="$SDK/build-tools/34.0.0/d8"
 ANDROID_JAR="$SDK/platforms/android-34/android.jar"
 LIBXPOSED_JAR="$LIBS/libxposed-api-102.jar"
+# libxposed Service API：模块用它读 / 申请作用域（frameworkservice）。
+# 这两个 jar 是运行时依赖，必须一起 dex 进 APK（不像 api jar 是 compileOnly）。
+SERVICE_JAR="$PROJ/libs/libxposed-service-101.jar"
+IFACE_JAR="$PROJ/libs/libxposed-interface-101.jar"
+ANNOTATION_JAR="$PROJ/libs/annotation-1.0.0.jar"
 KEYSTORE_PASS="${KEYSTORE_PASS:-llb123456}"
 KEYSTORE_ALIAS="${KEYSTORE_ALIAS:-llb}"
 KEYSTORE_FILE="${KEYSTORE_FILE:-$PROJ/llb.jks}"
@@ -27,6 +32,24 @@ if [ ! -f "$LIBXPOSED_JAR" ]; then
   mkdir -p "$LIBS/_aar"
   curl -sSL -o "$LIBS/_aar/api.aar" "https://repo1.maven.org/maven2/io/github/libxposed/api/102.0.0/api-102.0.0.aar"
   ( cd "$LIBS/_aar" && unzip -o -q api.aar classes.jar && cp classes.jar "$LIBXPOSED_JAR" )
+fi
+
+# Service API 的 jar 本地没有就从 Maven Central 解出来（service 依赖 interface，两个都要）
+mkdir -p "$PROJ/libs"
+if [ ! -f "$SERVICE_JAR" ] || [ ! -f "$IFACE_JAR" ]; then
+  echo "  下载 io.github.libxposed:service / interface 101.0.0 ..."
+  TMPD="$(mktemp -d)"
+  curl -sSL -o "$TMPD/svc.aar" "https://repo1.maven.org/maven2/io/github/libxposed/service/101.0.0/service-101.0.0.aar"
+  curl -sSL -o "$TMPD/iface.aar" "https://repo1.maven.org/maven2/io/github/libxposed/interface/101.0.0/interface-101.0.0.aar"
+  ( cd "$TMPD" && unzip -o -q svc.aar -d svc && unzip -o -q iface.aar -d iface \
+    && cp svc/classes.jar "$SERVICE_JAR" && cp iface/classes.jar "$IFACE_JAR" )
+  rm -rf "$TMPD"
+fi
+if [ ! -f "$ANNOTATION_JAR" ]; then
+  TMPD="$(mktemp -d)"
+  curl -sSL -o "$TMPD/ann.aar" "https://repo1.maven.org/maven2/io/github/libxposed/annotation/1.0.0/annotation-1.0.0.aar" || true
+  ( cd "$TMPD" && unzip -o -q ann.aar -d ann 2>/dev/null && cp ann/classes.jar "$ANNOTATION_JAR" ) || true
+  rm -rf "$TMPD"
 fi
 
 echo "=== 0) 环境 ==="
@@ -49,7 +72,7 @@ echo "=== 2) aapt2 link（同时生成 R.java） ==="
   "$OUT/res.zip" \
   --java "$OUT/gen" \
   --min-sdk-version 26 --target-sdk-version 29 \
-  --version-code 41 --version-name 1.3.1
+  --version-code 42 --version-name 1.4.0
 find "$OUT/gen" -name '*.java'
 
 echo
@@ -58,13 +81,16 @@ find src -name '*.java' > "$OUT/sources.txt"
 find "$OUT/gen" -name '*.java' >> "$OUT/sources.txt"
 "$JDK_HOME/bin/javac" -J-Duser.language=en -J-Duser.country=US \
   --release 11 -encoding UTF-8 -nowarn \
-  -cp "$ANDROID_JAR:$LIBXPOSED_JAR" -d "$OUT/classes" @"$OUT/sources.txt"
+  -cp "$ANDROID_JAR:$LIBXPOSED_JAR:$SERVICE_JAR:$IFACE_JAR:$ANNOTATION_JAR" \
+  -d "$OUT/classes" @"$OUT/sources.txt"
 echo "OK, class 文件数: $(find "$OUT/classes" -name '*.class' | wc -l)"
 
 echo
 echo "=== 4) d8 -> classes.dex ==="
 find "$OUT/classes" -name '*.class' > "$OUT/classes.list"
-"$D8" --min-api 26 --lib "$ANDROID_JAR" --output "$OUT/dex" @"$OUT/classes.list"
+# service/interface 的类要进 dex（api jar 由框架提供，不进）
+"$D8" --min-api 26 --lib "$ANDROID_JAR" --output "$OUT/dex" \
+  @"$OUT/classes.list" "$SERVICE_JAR" "$IFACE_JAR" "$ANNOTATION_JAR"
 ls -la "$OUT/dex"
 
 echo
