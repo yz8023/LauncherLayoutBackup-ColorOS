@@ -69,6 +69,18 @@ need "Manifest 声明 ShareProvider" AndroidManifest.xml "com.su.launcherlayout.
 need "诊断结论(是否启用)"         src/com/su/launcherlayout/Diag.java "就是这里"
 need "守护进程日志进诊断"          src/com/su/launcherlayout/Diag.java "lspd/log"
 
+echo "== v1.5.1：作用域≠已启用 / 导出改 SAF =="
+need "启用不因已有作用域而跳过"  src/com/su/launcherlayout/ScopeManager.java "作用域 ≠ 已启用"
+need "回包实测"                  src/com/su/launcherlayout/ScopeManager.java "无回包"
+need "注入状态走框架服务"         src/com/su/launcherlayout/ScopeManager.java "getRunningTargets"
+need "保存到文件(SAF)"            src/com/su/launcherlayout/MainActivity.java "ACTION_OPEN_DOCUMENT_TREE"
+need "SAF 回调"                  src/com/su/launcherlayout/BaseActivity.java "onSaveDirPicked"
+need "打开文件选择器"             src/com/su/launcherlayout/MainActivity.java "pickSaveDir"
+need "诊断含回包"                src/com/su/launcherlayout/Diag.java "桌面回包"
+if grep -q 'mkdir -p /storage/emulated/0/Download && cp -f .\+ zip' src/com/su/launcherlayout/AdaptExport.java 2>/dev/null; then
+  echo "  ✗ 适配包又自动写 Download 了（用户要求只放内部，由他选位置）"; fail=1
+fi
+
 echo "== 恶意回退检查（不该再出现的旧代码）=="
 for f in PageHome PageExtract PageBackup PageSettings; do
   if grep -q "重启桌面进程\", \"让模块注入" "src/com/su/launcherlayout/$f.java" 2>/dev/null; then

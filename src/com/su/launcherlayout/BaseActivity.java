@@ -624,6 +624,8 @@ abstract class BaseActivity extends Activity {
 
     protected static final int REQ_TREE = 1001;
     protected static final int REQ_EXTRACT_TREE = 1002;
+    /** 「保存到文件」用的目录选择器（适配包等）。 */
+    protected static final int REQ_SAVE_FILE = 1003;
 
     /** 打开系统文件选择器选目录（只接受手机内部存储）。 */
     protected void pickDir() {
@@ -659,6 +661,10 @@ abstract class BaseActivity extends Activity {
         }
     }
 
+    /** 「保存到文件」选定目录后回调（子类覆盖）。 */
+    protected void onSaveDirPicked(Uri uri) {
+    }
+
     /** 提取目录选定回调（子类可覆盖）。 */
     protected void onExtractDirPicked(Uri uri) {
     }
@@ -666,6 +672,12 @@ abstract class BaseActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_SAVE_FILE) {
+            if (data != null && data.getData() != null) {
+                onSaveDirPicked(data.getData());
+            }
+            return;
+        }
         if (requestCode == REQ_EXTRACT_TREE) {
             if (data != null && data.getData() != null) {
                 onExtractDirPicked(data.getData());

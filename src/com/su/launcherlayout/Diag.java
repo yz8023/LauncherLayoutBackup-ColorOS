@@ -149,6 +149,11 @@ final class Diag {
                 ? "未注入（桌面进程里没有本模块）"
                 : ("已注入 " + Const.runtimePkg())).append('\n');
         sb.append("manager 包: ").append(LsposedHelper.managerPkg(c)).append('\n');
+        sb.append("框架服务: ").append(ScopeManager.describe()).append('\n');
+        sb.append("作用域(服务): ").append(ScopeManager.scopeSummary()).append('\n');
+        sb.append("注入状态(服务): ").append(ScopeManager.injected(tgt)).append('\n');
+        // 实测回包：这是「到底通没通」的唯一硬证据，比任何推断都直接
+        sb.append("桌面回包: ").append(ScopeManager.ping(c, tgt, 4000)).append('\n');
 
         // ---------- 5.5 LSPosed 守护进程日志 ----------
         sb.append("\n---- LSPosed 守护进程日志（最近 60 行）----\n");
@@ -162,7 +167,9 @@ final class Diag {
 
         // ---------- 6. 日志 ----------
         sb.append("\n---- 模块日志（最近 120 行）----\n");
-        String log = su("logcat -d -t 400 -s LLB:V LSPosed:V 2>/dev/null | tail -120").trim();
+        // -s 过滤 + -t 组合在不同 ROM 上会拿到空结果，改成 grep 全量缓冲
+        String log = su("logcat -d -v time 2>/dev/null | grep -aiE 'LLB|LSPosedFramework'"
+                + " | tail -200").trim();
         sb.append(log.isEmpty() ? "(无)" : log).append('\n');
 
         sb.append("\n== 报告结束 ==\n");

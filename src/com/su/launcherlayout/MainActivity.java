@@ -504,6 +504,7 @@ public final class MainActivity extends BaseActivity {
 
     /** 重启桌面 + 稍后自动重新检测，省得用户自己找按钮。 */
     private void restartaAndRecheck() {
+        final String target = Const.resolveTargetPkg(this);
         UiLog.log("▶ 重启桌面进程（让作用域生效）");
         restartLauncher();
         H.postDelayed(new Runnable() {
@@ -513,9 +514,30 @@ public final class MainActivity extends BaseActivity {
                 request(Const.ACTION_INFO, null);
             }
         }, 2500);
+        // 重启后实测一次回包：这是「到底通没通」的唯一硬证据
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final String ping = ScopeManager.ping(MainActivity.this, target, 6000);
+                final String inj = ScopeManager.injected(target);
+                H.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        UiLog.log("🔎 回包：" + ping + " · 注入：" + inj);
+                        toast(ping.startsWith("回包") ? "✅ 桌面已通（" + ping + "）"
+                                : "仍不通：" + inj);
+                    }
+                });
+            }
+        }, "llb-ping").start();
     }
 
-    /** 一键适配信息：收集 + 打包 zip，然后直接给「发送」按钮，不用去文件管理器找。 */
+    /**
+     * 一键适配信息：收集 + 打包 zip（**只放应用内部**）。
+     *
+     * <p>之后由用户自己决定去哪：左边「保存到文件」弹系统目录选择器（SAF，
+     * 可以选 Download、SD 卡、网盘），中间「发送」走分享面板。不再自动往 Download 塞。
+     */
     void exportAdapt() {
         toast("正在打包…");
         UiLog.log("▶ 一键获取适配信息");
@@ -532,23 +554,23 @@ public final class MainActivity extends BaseActivity {
                             toast("打包失败：" + (note[0] == null ? "未知" : note[0]));
                             return;
                         }
-                        UiLog.log("📦 适配包: " + path);
-                        final File local = note[2] == null ? null : new File(note[2]);
+                        UiLog.log("📦 适配包已生成（应用内部）: " + path);
+                        mPendingAdapt = new File(path);
                         new AlertDialog.Builder(MainActivity.this)
                                 .setTitle("适配包已生成")
                                 .setMessage(new File(path).getName()
-                                        + "\n\n点「发送」直接发给别人（微信/邮件/任意 App），"
-                                        + "不用去文件管理器里找。")
-                                .setPositiveButton("发送", new DialogInterface.OnClickListener() {
+                                        + "\n\n点「保存到文件」自己选输出目录；"
+                                        + "或点「发送」直接发出去。")
+                                .setPositiveButton("保存到文件", new DialogInterface.OnClickListener() {
                                     @Override
                                     public void onClick(DialogInterface d, int w) {
-                                        shareFile(local, "application/zip");
+                                        pickSaveDir();
                                     }
                                 })
-                                .setNeutralButton("复制路径", new DialogInterface.OnClickListener() {
+                                .setNeutralButton("发送", new DialogInterface.OnClickListener() {
                                     @Override
                                     public void onClick(DialogInterface d, int w) {
-                                        copyPath(path);
+                                        shareFile(mPendingAdapt, "application/zip");
                                     }
                                 })
                                 .setNegativeButton("关闭", null)
@@ -557,6 +579,59 @@ public final class MainActivity extends BaseActivity {
                 });
             }
         }, "llb-adapt").start();
+    }
+
+    /** 等待「保存到文件」的文件（应用内部的那份）。 */
+    private File mPendingAdapt;
+
+    /** 弹系统目录选择器（SAF），让用户自己选输出位置。 */
+    void pickSaveDir() {
+        try {
+            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                    | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+            startActivityForResult(i, REQ_SAVE_FILE);
+        } catch (Throwable t) {
+            toast("没有可用的文件选择器：" + t);
+        }
+    }
+
+    /** SAF 选定目录后把适配包写进去。 */
+    @Override
+    protected void onSaveDirPicked(android.net.Uri tree) {
+        final File src = mPendingAdapt;
+        if (src == null || !src.exists()) {
+            toast("文件不见了，请重新生成");
+            return;
+        }
+        try {
+            android.content.ContentResolver cr = getContentResolver();
+            android.provider.DocumentsContract.getTreeDocumentId(tree);
+            android.net.Uri parent = android.provider.DocumentsContract.buildDocumentUriUsingTree(
+                    tree, android.provider.DocumentsContract.getTreeDocumentId(tree));
+            android.net.Uri dst = android.provider.DocumentsContract.createDocument(
+                    cr, parent, "application/zip", src.getName());
+            if (dst == null) {
+                toast("这个位置不支持写入，换一个目录试试");
+                return;
+            }
+            java.io.InputStream in = new java.io.FileInputStream(src);
+            java.io.OutputStream os = cr.openOutputStream(dst);
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                os.write(buf, 0, n);
+            }
+            os.flush();
+            os.close();
+            in.close();
+            UiLog.log("💾 已保存到所选目录: " + src.getName());
+            toast("✅ 已保存 " + src.getName());
+        } catch (Throwable t) {
+            UiLog.log("❌ 保存失败：" + t);
+            toast("保存失败：" + t.getClass().getSimpleName());
+        }
     }
 
     /** 用系统分享面板把文件发出去（走自己的 ShareProvider，不用 file:// ）。 */

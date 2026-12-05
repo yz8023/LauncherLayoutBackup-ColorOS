@@ -21,7 +21,7 @@ import java.util.zip.ZipOutputStream;
  *
  * <p>一台新机型上「功能不生效」，作者需要的东西其实就这几样：
  * 桌面包名、桌面库的真实表结构、LSPosed 的启用/作用域记录、注入状态、日志。
- * 与其让人一条条复制，不如一次全打包成一个 zip 丢到 Download 里。
+ * 与其让人一条条复制，不如一次全打包成一个 zip。
  *
  * <p>全程走 root 读文件 —— 所以**模块完全没注入也能用**。
  */
@@ -31,7 +31,8 @@ final class AdaptExport {
     }
 
     /**
-     * 打包并写到 Download，返回 zip 路径；失败返回 null。
+     * 打包到**应用内部目录**并返回路径；失败返回 null。
+     * 输出位置由用户点「保存到文件」自己选（SAF），或点「发送」直接分享。
      *
      * @param out 可选输出：[0]=失败原因 / 提示，[1]=App 专属外部目录副本路径，[2]=本地 zip 绝对路径
      */
@@ -74,6 +75,10 @@ final class AdaptExport {
                     .append('\n');
             meta.append("框架服务: ").append(ScopeManager.describe()).append('\n');
             meta.append("作用域(服务读取): ").append(ScopeManager.scopeSummary()).append('\n');
+            meta.append("注入状态(服务): ").append(ScopeManager.injected(Const.resolveTargetPkg(c)))
+                    .append('\n');
+            meta.append("桌面回包: ").append(ScopeManager.ping(c, Const.resolveTargetPkg(c), 4000))
+                    .append('\n');
             meta.append("root: ").append(Diag.suAvailable() ? "可用" : "不可用").append('\n');
             meta.append("\n包里有什么：\n");
             meta.append("  report.txt              完整诊断文本（同设置页导出的那份）\n");
@@ -98,7 +103,8 @@ final class AdaptExport {
                             + " -c android.intent.category.HOME 2>/dev/null"));
             write(new File(work, "ps.txt"), Diag.su("ps -A 2>/dev/null | head -400"));
             write(new File(work, "logcat_llb.txt"),
-                    Diag.su("logcat -d -t 800 -s LLB:V LSPosed:V AndroidRuntime:E 2>/dev/null | tail -400"));
+                    Diag.su("logcat -d -v time 2>/dev/null | grep -aiE 'LLB|LSPosedFramework|AndroidRuntime'"
+                            + " | tail -400"));
             write(new File(work, "selinux.txt"),
                     "getenforce: " + Diag.sh("getenforce")
                             + "\nuname: " + Diag.sh("uname -a")
@@ -149,37 +155,17 @@ final class AdaptExport {
             zip = new File(c.getFilesDir(), "llb_adapt_" + Build.MODEL + "_" + stamp + ".zip");
             zipDir(work, zip);
 
-            // 6.1 一份给文件管理器（App 专属外部目录，免权限）
-            String extCopy = null;
-            try {
-                File extDir = c.getExternalFilesDir(null);
-                if (extDir != null) {
-                    File dst = new File(extDir, zip.getName());
-                    copyFile(zip, dst);
-                    extCopy = dst.getAbsolutePath();
-                }
-            } catch (Throwable ignored) {
-            }
-
-            // 6.2 一份到 Download（root）
-            String remote = "/storage/emulated/0/Download/" + zip.getName();
-            String r = Diag.su("mkdir -p /storage/emulated/0/Download && cp -f '"
-                    + zip.getAbsolutePath() + "' '" + remote + "' && chmod 644 '" + remote + "' && echo OK");
-            if (!r.contains("OK")) {
-                if (out != null) {
-                    out[0] = "Download 写入失败，已放在：" + (extCopy != null ? extCopy : zip.getAbsolutePath());
-                }
-                return extCopy != null ? extCopy : zip.getAbsolutePath();
-            }
+            // 只放在应用内部数据里：由用户点「保存到文件」自己选输出目录（有可能是 SD 卡 / 网盘）。
+            // 不再自动往 Download 塞 —— 用户明确要求「提取出来放应用内部，我自己选保存位置」。
             if (out != null) {
                 if (out.length > 1) {
-                    out[1] = extCopy == null ? "" : extCopy;
+                    out[1] = "";
                 }
                 if (out.length > 2) {
                     out[2] = zip.getAbsolutePath();
                 }
             }
-            return remote;
+            return zip.getAbsolutePath();
         } catch (Throwable t) {
             if (out != null) {
                 out[0] = "打包失败：" + t;

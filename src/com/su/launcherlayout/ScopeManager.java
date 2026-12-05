@@ -138,35 +138,141 @@ final class ScopeManager {
         }, "llb-scope").start();
     }
 
-    /** 同步执行：先框架服务，再 root 兜底。返回给人看的说明。 */
+    /**
+     * 同步执行：**先 root 直写（启用 + 作用域），再让框架服务补申请**。
+     *
+     * <p>关键教训（v1.5.0 的 bug）：以前一看到 {@code getScope()} 里已经有桌面就直接返回
+     * 「无需重复申请」—— 但**作用域 ≠ 已启用**。真机上出现过「作用域有桌面、
+     * modules_state.enabled=0」的状态，于是按钮点了等于没点。
+     * 现在无论作用域在不在，都会把「启用」这一步做完并回读校验。
+     */
     private static String grant(Context c, String target) {
-        StringBuilder log = new StringBuilder();
         ensure();
-
-        // ---------- 1) 框架服务 ----------
+        StringBuilder sb = new StringBuilder();
         XposedService s = sService;
+
+        boolean scopedBefore = false;
         if (s != null) {
             try {
-                List<String> now = s.getScope();
-                if (now != null && containsIgnoreCase(now, target)) {
-                    return "✅ 「" + target + "」已经在作用域里（框架服务确认），无需重复申请";
-                }
-                log.append("框架服务：提交申请…\n");
-                String r = requestViaService(s, target);
-                if (r != null) {
-                    return r;
-                }
-                log.append("框架服务：未拿到批准结果，改用 root 直写配置库\n");
-            } catch (Throwable t) {
-                log.append("框架服务不可用（").append(t.getClass().getSimpleName())
-                        .append("），改用 root 直写配置库\n");
+                scopedBefore = containsIgnoreCase(s.getScope(), target);
+            } catch (Throwable ignored) {
             }
-        } else {
-            log.append("框架服务未连接（旧版 LSPosed 不支持申请接口），改用 root 直写配置库\n");
         }
 
-        // ---------- 2) root 兜底 ----------
-        return log + grantViaRoot(c, target);
+        // ---------- 1) root：启用 + 作用域（总是做） ----------
+        if (Diag.suAvailable()) {
+            sb.append(grantViaRoot(c, target));
+        } else {
+            sb.append("没有 root：只能用框架服务申请作用域\n");
+        }
+
+        // ---------- 2) 框架服务：作用域还缺就再申请一次 ----------
+        if (s != null && !scopedBefore) {
+            try {
+                String r = requestViaService(s, target);
+                sb.append(r == null ? "框架服务未批准（管理器可能有弹窗）\n" : r);
+            } catch (Throwable t) {
+                sb.append("框架服务申请异常：").append(t.getClass().getSimpleName()).append('\n');
+            }
+        }
+
+        // ---------- 3) 注入状态（LSPosed 会告诉我们哪些进程已经挂上） ----------
+        sb.append("桌面进程：").append(injected(target)).append('\n');
+        return sb.toString().trim();
+    }
+
+    /**
+     * 通过框架服务看「桌面进程有没有真的挂上模块」。
+     *
+     * <p>{@code getRunningTargets()} 只有 service API 102 才有，而我们编译用的是 101 的
+     * jar（兼容老框架），所以这里走反射：没有就当未知，不崩。
+     */
+    static String injected(String target) {
+        XposedService s = sService;
+        if (s == null) {
+            return "未知（框架服务未连接）";
+        }
+        try {
+            Object list = s.getClass().getMethod("getRunningTargets").invoke(s);
+            if (!(list instanceof java.util.List) || ((java.util.List<?>) list).isEmpty()) {
+                return "未注入（框架说当前没有已挂载的进程）";
+            }
+            StringBuilder sb = new StringBuilder();
+            for (Object t : (java.util.List<?>) list) {
+                String n = str(t, "getProcessName");
+                String pid = str(t, "getPid");
+                if (n != null && n.startsWith(target)) {
+                    return "✅ 已注入 " + n + " pid=" + pid;
+                }
+                sb.append(n).append('(').append(pid).append(") ");
+            }
+            return "未注入（已挂载： " + sb.toString().trim() + "）";
+        } catch (Throwable t) {
+            return "未知（该 LSPosed 不提供进程列表）";
+        }
+    }
+
+    private static String str(Object o, String method) {
+        try {
+            Object v = o.getClass().getMethod(method).invoke(o);
+            return v == null ? "?" : String.valueOf(v);
+        } catch (Throwable t) {
+            return "?";
+        }
+    }
+
+    /**
+     * 实测一次「桌面进程能否回包」—— 比任何推断都直接。
+     * 会在 timeout 内等 ACTION_RESULT 回执。
+     */
+    static String ping(Context c, final String target, long timeoutMs) {
+        final Object lock = new Object();
+        final boolean[] got = {false};
+        final long[] at = {0};
+        final String[] msgHolder = {null};
+        android.content.BroadcastReceiver rx = new android.content.BroadcastReceiver() {
+            @Override
+            public void onReceive(android.content.Context ctx, android.content.Intent intent) {
+                synchronized (lock) {
+                    got[0] = true;
+                    at[0] = System.currentTimeMillis();
+                    msgHolder[0] = intent.getStringExtra(Const.EX_MSG);
+                    lock.notifyAll();
+                }
+            }
+        };
+        long t0 = System.currentTimeMillis();
+        try {
+            registerResultReceiver(c, rx);
+            android.content.Intent i = new android.content.Intent(Const.ACTION_INFO);
+            i.putExtra(Const.EX_TOKEN, "ping-" + t0);
+            i.putExtra(Const.EX_OP, Const.OP_INFO);
+            i.setPackage(target);
+            i.addFlags(android.content.Intent.FLAG_RECEIVER_FOREGROUND);
+            c.sendBroadcast(i);
+            synchronized (lock) {
+                if (!got[0]) {
+                    lock.wait(timeoutMs);
+                }
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            try {
+                c.unregisterReceiver(rx);
+            } catch (Throwable ignored) {
+            }
+        }
+        synchronized (lock) {
+            if (!got[0]) {
+                return "无回包（" + timeoutMs + " ms）";
+            }
+            return "回包 " + (at[0] - t0) + " ms" + (msgHolder[0] == null ? "" : "（" + msgHolder[0] + "）");
+        }
+    }
+
+    private static void registerResultReceiver(Context c, android.content.BroadcastReceiver rx) {
+        // 回执广播由桌面进程发出，Android 13+ 动态注册必须显式 EXPORTED
+        Bridge.registerExportedReceiver(c, rx, new android.content.IntentFilter(Const.ACTION_RESULT));
     }
 
     /** 走框架服务申请，成功后返回说明；失败返回 null。 */

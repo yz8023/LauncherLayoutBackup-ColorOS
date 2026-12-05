@@ -370,6 +370,21 @@ LauncherLayoutBackup-ColorOS/
   以及一句结论「本模块 登记 / 启用 / 作用域」。
 - 申请作用域不再弹一大段说明，只留一句 toast，细节进日志面板。
 
+## 6.14 v1.5.1：修「作用域已授权但模块没启用」、导出改成自己选位置
+
+见 **[docs/作用域与适配包.md](docs/作用域与适配包.md)** 第 7 节。
+
+- 1.5.0 的按钮有个短路：`getScope()` 里已经有桌面就直接返回「无需申请」，
+  **完全没做启用那一步**。真机状态恰恰是「作用域有、`modules_state.enabled=0`」。
+  现在**无条件**先走 root 把「注册 / apk_path / 所有 user_id 的 enabled=1 / scope」做完并回读校验，
+  框架服务只在作用域缺失时补 `requestScope()`。
+- LSPosed 2.x 的 Service API **没有任何启用模块的接口**（只有 scope / runningTargets / hotReload / 远程偏好），
+  所以启用只能靠 root 改库。
+- 收尾用 `getRunningTargets()` + 实测广播回包确认「桌面进程到底通没通」，结果一句话。
+- 适配包**只写应用内部**，弹窗左边「保存到文件」打开 SAF 目录选择器由用户自己选输出位置，
+  中间「发送」走分享面板，不再自动塞 Download。
+- 诊断补「桌面回包」「注入状态(服务)」，日志抓取改成 grep（`logcat -s` 在部分 ROM 恒为空）。
+
 ## 7. 已知边界（请先读）
 
 - **关机前备份是尽力而为**。`ACTION_SHUTDOWN` 是系统保护广播，
