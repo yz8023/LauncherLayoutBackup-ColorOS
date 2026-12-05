@@ -205,6 +205,25 @@ abstract class BaseActivity extends Activity {
         if (cfg.containsKey("root")) {
             rootPath = cfg.get("root");
         }
+        // 本地设过目录、桌面进程那边还没有（或不一样）→ 桥一活过来就替它补上
+        String local = localRoot();
+        if (local != null && !local.equals(cfg.get("root"))) {
+            syncRootToBridge(local);
+        }
+    }
+
+    private long mRootSyncAt;
+
+    private void syncRootToBridge(String path) {
+        long now = System.currentTimeMillis();
+        if (now - mRootSyncAt < 15000) {
+            return;   // 别刷屏
+        }
+        mRootSyncAt = now;
+        UiLog.log("🔄 把本地备份目录同步给桌面进程: " + path);
+        Intent i = new Intent(Const.ACTION_SET_ROOT);
+        i.putExtra(Const.EX_ROOT, path);
+        dispatch(i, Const.ACTION_SET_ROOT, true);
     }
 
     protected int backupCount() {
@@ -711,11 +730,52 @@ abstract class BaseActivity extends Activity {
     }
 
     /** 把路径下发给桌面进程保存（会做合法性 + 可写性校验）。 */
+    /**
+     * 保存备份目录。
+     *
+     * <p>以前只把路径发给桌面进程（桥），桥没注入就永远存不上 ——
+     * 于是门禁第 3 项「备份目录」怎么点都过不去。
+     * 现在**先在 App 自己这边落盘**，门禁只认本地这一份；桥活着时再同步给它。
+     */
     protected void applyRoot(String path) {
+        if (path == null || path.trim().isEmpty()) {
+            return;
+        }
         UiLog.log("⚙️ 保存备份路径: " + path);
+        setLocalRoot(path);
+        cfg.put("rootSet", "1");
+        cfg.put("root", path);
+        rootPath = path;
         Intent i = new Intent(Const.ACTION_SET_ROOT);
         i.putExtra(Const.EX_ROOT, path);
         dispatch(i, Const.ACTION_SET_ROOT, true);
+    }
+
+    /** App 本地记一份备份目录（不依赖桌面进程）。 */
+    protected void setLocalRoot(String path) {
+        try {
+            getSharedPreferences("llb_app", MODE_PRIVATE).edit()
+                    .putString("backup_root", path).apply();
+        } catch (Throwable t) {
+            UiLog.log("本地保存备份路径失败：" + t);
+        }
+    }
+
+    /** 读 App 本地的备份目录；没设过就返回 null。 */
+    protected String localRoot() {
+        try {
+            String p = getSharedPreferences("llb_app", MODE_PRIVATE)
+                    .getString("backup_root", null);
+            return (p == null || p.trim().isEmpty()) ? null : p;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** 默认备份目录：Download 下一个子目录，谁都能写，不再做限制。 */
+    protected static String defaultRoot() {
+        int user = android.os.Process.myUid() / 100000;
+        return "/storage/emulated/" + user + "/Download/桌面布局备份";
     }
 
     private static String docIdToPath(String docId) {

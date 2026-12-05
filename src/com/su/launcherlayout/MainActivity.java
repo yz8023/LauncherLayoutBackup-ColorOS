@@ -323,6 +323,14 @@ public final class MainActivity extends BaseActivity {
 
     @Override
     protected void onDirPicked(String path) {
+        // 门禁页没有对应 Page，直接在这里落地，选完立刻就能过第 3 项
+        if (isGateShowing()) {
+            applyRoot(path);
+            updateGateDir();
+            maybeHideGate();
+            toast("备份目录：" + path);
+            return;
+        }
         if (mTab >= 0 && mTab < mPages.length && mPages[mTab] != null) {
             mPages[mTab].onDirPicked(path);
         }
@@ -385,12 +393,25 @@ public final class MainActivity extends BaseActivity {
         dirCard.addView(mGateDirStatus, UiKit.full(this, 4, 0));
         mGateDirDetail = UiKit.text(this, "正在读取配置…", Theme.onSurfaceVariant, 12f);
         dirCard.addView(mGateDirDetail, UiKit.full(this, 2, 0));
-        mGateDirButton = UiKit.filled(this, "设定备份目录", new View.OnClickListener() {
+        LinearLayout dirRow = UiKit.row(this);
+        dirRow.addView(UiKit.filled(this, "用默认目录", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String d = defaultRoot();
+                UiLog.log("⚙️ 使用默认备份目录: " + d);
+                applyRoot(d);
+                updateGateDir();
+                maybeHideGate();
+                toast("备份目录：" + d);
+            }
+        }), UiKit.weight(this, 1f, 0, 5));
+        dirRow.addView(UiKit.subtle(this, "自己选目录", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 pickDir();
             }
-        });
+        }), UiKit.weight(this, 1f, 5, 0));
+        mGateDirButton = dirRow;
         mGateDirButton.setVisibility(View.GONE);
         dirCard.addView(mGateDirButton, UiKit.full(this, 8, 0));
         box.addView(dirCard, UiKit.full(this, 0, 10));
@@ -1000,7 +1021,17 @@ public final class MainActivity extends BaseActivity {
     }
 
     private void updateGateDir() {
-        if ("1".equals(cfg.get("rootSet"))) {
+        // 以 App 本地这份为准：桥没注入也能设、也能过（以前只认桥，卡死在这里）
+        String local = localRoot();
+        if (local != null) {
+            mGateDirOk = true;
+            cfg.put("rootSet", "1");
+            cfg.put("root", local);
+            setGateStatus(mGateDirStatus, mGateDirDetail, "✓ 已设定", local);
+            if (mGateDirButton != null) {
+                mGateDirButton.setVisibility(View.GONE);
+            }
+        } else if ("1".equals(cfg.get("rootSet"))) {
             mGateDirOk = true;
             String rp = cfg.get("root");
             setGateStatus(mGateDirStatus, mGateDirDetail,
@@ -1011,7 +1042,7 @@ public final class MainActivity extends BaseActivity {
         } else {
             mGateDirOk = false;
             setGateStatus(mGateDirStatus, mGateDirDetail,
-                    "✗ 未设定", "请先给备份指定一个单独目录（不要放 Download）。");
+                    "✗ 未设定", "点「用默认目录」一步就好；自己挑任意目录也行（Download 也可以）。");
             if (mGateDirButton != null) {
                 mGateDirButton.setVisibility(View.VISIBLE);
             }

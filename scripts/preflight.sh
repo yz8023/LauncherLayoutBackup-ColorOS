@@ -15,6 +15,15 @@ need() { # need <描述> <文件> <关键字>
   fi
 }
 
+forbid() { # forbid <描述> <关键字>  —— 全仓库不该再出现的旧文案/旧逻辑
+  if grep -rq -- "$2" src/com/su/launcherlayout/; then
+    printf '  ✗ %s  (仍出现 %s)\n' "$1" "$2"
+    fail=1
+  else
+    printf '  ✓ %s\n' "$1"
+  fi
+}
+
 echo "== 传输层 / 超时修复 =="
 need "请求用前台广播队列"        src/com/su/launcherlayout/BaseActivity.java "FLAG_RECEIVER_FOREGROUND"
 need "首次超时静默重发"          src/com/su/launcherlayout/BaseActivity.java "TIMEOUT_FIRST_MS"
@@ -118,7 +127,19 @@ need "私有目录可写(防只读库)"  src/com/su/launcherlayout/ScopeManager.
 need "转 App 属主副本"         src/com/su/launcherlayout/ScopeManager.java "已转为 App 属主副本"
 need "开关状态报具体数值"      src/com/su/launcherlayout/ScopeManager.java "enabled=1"
 
+echo "== v1.5.5：备份目录不再依赖桥、不再限制位置 =="
+need "目录先在本地落盘"          src/com/su/launcherlayout/BaseActivity.java "setLocalRoot"
+need "读本地目录"                src/com/su/launcherlayout/BaseActivity.java "protected String localRoot()"
+need "默认目录"                  src/com/su/launcherlayout/BaseActivity.java "defaultRoot()"
+need "门禁以本地为准"            src/com/su/launcherlayout/MainActivity.java "String local = localRoot();"
+need "门禁用默认目录按钮"        src/com/su/launcherlayout/MainActivity.java "用默认目录"
+need "门禁里选完即通过"          src/com/su/launcherlayout/MainActivity.java "备份目录：\" + path"
+need "桥活了自动补同步"          src/com/su/launcherlayout/BaseActivity.java "syncRootToBridge"
+need "设置页也落盘"              src/com/su/launcherlayout/PageSettings.java "host.applyRoot(p);"
+
 echo "== 恶意回退检查（不该再出现的旧代码）=="
+forbid "不再限制「不放 Download」"   "不要放 Download"
+forbid "不再限制只能内部存储"        "只允许手机内部存储"
 for f in PageHome PageExtract PageBackup PageSettings; do
   if grep -q "重启桌面进程\", \"让模块注入" "src/com/su/launcherlayout/$f.java" 2>/dev/null; then
     echo "  ✗ $f 出现了已删除的重复「重启桌面」入口"; fail=1

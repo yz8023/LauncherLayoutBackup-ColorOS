@@ -40,7 +40,7 @@ final class Schedule {
     /**
      * 备份根目录，可在设置里改。
      *
-     * <p><b>只允许手机内部存储</b>（{@code /storage/emulated/<user>/} 及其别名 /sdcard）。
+     * <p>只支持手机内部存储（{@code /storage/emulated/<user>/} 及其别名 /sdcard）；Download 完全可以。
      * SD 卡（{@code /storage/XXXX-XXXX}）、U 盘 / OTG（{@code /mnt/media_rw/*}）一律拒绝 ——
      * 那些介质会被拔掉，一旦拔掉备份就在 App 里"消失"，反而更危险。
      */
@@ -524,7 +524,7 @@ final class Schedule {
         final String norm = normalizeRoot(input);
         if (norm == null) {
             return new BackupEngine.Result(false,
-                    "只允许手机内部存储路径，例如 /storage/emulated/0/Backup", null, null);
+                    "路径要在手机内部存储里（Download 也可以），例如 /storage/emulated/0/Download/桌面布局备份", null, null);
         }
         final File d = new File(norm);
         if (!d.isDirectory() && !d.mkdirs()) {

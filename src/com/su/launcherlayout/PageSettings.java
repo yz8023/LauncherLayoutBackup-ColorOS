@@ -75,10 +75,10 @@ final class PageSettings extends Page {
         LinearLayout pathCard = UiKit.card(host);
         LinearLayout pathIn = UiKit.column(host);
         UiKit.pad(host, pathIn, 16, 14, 14);
-        pathIn.addView(UiKit.rowSummary(host, "只允许手机内部存储，SD 卡 / U 盘不支持。改路径不动老备份。"));
+        pathIn.addView(UiKit.rowSummary(host, "任意目录都行（Download 也可以）。改路径不动老备份。"));
         mRootNow = UiKit.mono(host, "当前：—", Theme.primary, 11f);
         pathIn.addView(mRootNow, UiKit.full(host, 8, 0));
-        mPath = addEdit(pathIn, "路径", "/storage/emulated/0/Download", false);
+        mPath = addEdit(pathIn, "路径", host.localRoot() == null ? BaseActivity.defaultRoot() : host.localRoot(), false);
         LinearLayout pr = UiKit.row(host);
         pr.addView(UiKit.subtle(host, "从文件选择器选", new View.OnClickListener() {
             @Override
@@ -86,13 +86,24 @@ final class PageSettings extends Page {
                 pickDir();
             }
         }), UiKit.weight(host, 1f, 0, 5));
+        pr.addView(UiKit.subtle(host, "用默认目录", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                mPath.setText(BaseActivity.defaultRoot());
+                host.applyRoot(BaseActivity.defaultRoot());
+                host.toast("备份目录：" + BaseActivity.defaultRoot());
+            }
+        }), UiKit.weight(host, 1f, 0, 5));
         pr.addView(UiKit.filled(host, "保存路径", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                UiLog.log("⚙️ 保存备份路径: " + text(mPath));
-                Intent i = new Intent(Const.ACTION_SET_ROOT);
-                i.putExtra(Const.EX_ROOT, text(mPath));
-                host.dispatch(i, Const.ACTION_SET_ROOT, true);
+                String p = text(mPath);
+                if (p == null || p.trim().isEmpty()) {
+                    host.toast("请填一个目录，或点「用默认目录」");
+                    return;
+                }
+                host.applyRoot(p);
+                host.toast("备份目录：" + p);
             }
         }), UiKit.weight(host, 1f, 5, 0));
         pathIn.addView(pr, UiKit.full(host, 12, 0));
