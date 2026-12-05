@@ -60,8 +60,12 @@ final class Diag {
 
         // ---------- 2. 桌面 ----------
         sb.append("\n---- 桌面 ----\n");
-        String home = sh("cmd package resolve-activity --brief -a android.intent.action.MAIN"
-                + " -c android.intent.category.HOME | tail -1").trim();
+        String home = sh("cmd package resolve-activity --brief --user 0 -a android.intent.action.MAIN"
+                + " -c android.intent.category.HOME 2>/dev/null | tail -1").trim();
+        if (home.isEmpty()) {
+            home = su("cmd package resolve-activity --brief --user 0 -a android.intent.action.MAIN"
+                    + " -c android.intent.category.HOME 2>/dev/null | tail -1").trim();
+        }
         sb.append("系统 HOME 解析: ").append(home.isEmpty() ? "(取不到)" : home).append('\n');
         String[] launchers = Const.installedLaunchers(c);
         sb.append("App 侧看到的桌面候选: ");
@@ -82,7 +86,11 @@ final class Diag {
             }
         }
         String tgt = Const.resolveTargetPkg(c);
-        sb.append("桌面进程 pidof: ").append(sh("pidof " + tgt).trim()).append('\n');
+        String pid = su("pidof " + tgt + " 2>/dev/null || pgrep -f " + tgt + " 2>/dev/null").trim();
+        if (pid.isEmpty()) {
+            pid = sh("pidof " + tgt).trim();
+        }
+        sb.append("桌面进程 pid: ").append(pid.isEmpty() ? "(没跑)" : pid).append('\n');
         sb.append("桌面进程列表:\n").append(sh("ps -A | grep -i -E '"
                 + joinedLaunchers() + "' | head -20").trim()).append('\n');
 
@@ -124,6 +132,11 @@ final class Diag {
         sb.append("\n---- LSPosed ----\n");
         String lsLspd = su("ls -l /data/adb/lspd 2>&1").trim();
         sb.append("/data/adb/lspd:\n").append(lsLspd.isEmpty() ? "(无)" : lsLspd).append('\n');
+        sb.append("LSPosed 版本: ").append(su(
+                "grep -E '^(version|versionCode)=' /data/adb/modules/lsposed/module.prop 2>/dev/null"
+                        + " | tr '\\n' ' '").trim()).append('\n');
+        sb.append("/data/adb/lspd/modules:\n").append(
+                su("ls -l /data/adb/lspd/modules 2>&1 | head -20").trim()).append('\n');
         String cfg = "/data/adb/lspd/config/modules_config.db";
         sb.append(dumpLsposedConfig(c, cfg));
 
@@ -136,6 +149,16 @@ final class Diag {
                 ? "未注入（桌面进程里没有本模块）"
                 : ("已注入 " + Const.runtimePkg())).append('\n');
         sb.append("manager 包: ").append(LsposedHelper.managerPkg(c)).append('\n');
+
+        // ---------- 5.5 LSPosed 守护进程日志 ----------
+        sb.append("\n---- LSPosed 守护进程日志（最近 60 行）----\n");
+        String lspdLog = su("ls -t /data/adb/lspd/log/* 2>/dev/null | head -1").trim();
+        if (lspdLog.isEmpty()) {
+            sb.append("(没有日志文件)\n");
+        } else {
+            sb.append("[文件] ").append(lspdLog).append('\n');
+            sb.append(su("tail -60 '" + lspdLog + "' 2>&1").trim()).append('\n');
+        }
 
         // ---------- 6. 日志 ----------
         sb.append("\n---- 模块日志（最近 120 行）----\n");
@@ -174,9 +197,11 @@ final class Diag {
     private static String dumpDb(Context c, String dir, String name) {
         StringBuilder sb = new StringBuilder();
         sb.append("  · ").append(name);
-        String copy = su("mkdir -p '" + c.getFilesDir().getAbsolutePath() + "/diag' && cp -f '"
-                + dir + "/" + name + "' '" + c.getFilesDir().getAbsolutePath() + "/diag/" + name
-                + "' && echo OK");
+        String d = c.getFilesDir().getAbsolutePath() + "/diag";
+        // 关键：root 拷过来的文件属主是桌面 uid、权限 660，App 直接 open 会 EACCES。
+        // 必须 chmod 666 后再用 SQLite 打开（1.4.0 少了这一步，整个表结构全是「读取失败」）。
+        String copy = su("mkdir -p '" + d + "' && cp -f '" + dir + "/" + name + "' '" + d
+                + "/" + name + "' && chmod 666 '" + d + "/" + name + "' && echo OK");
         if (!copy.contains("OK")) {
             sb.append("  ← 拷贝失败\n");
             return sb.toString();
@@ -248,7 +273,8 @@ final class Diag {
     private static String dumpLsposedConfig(Context c, String path) {
         StringBuilder sb = new StringBuilder();
         String copy = su("mkdir -p '" + c.getFilesDir().getAbsolutePath() + "/diag' && cp -f '"
-                + path + "' '" + c.getFilesDir().getAbsolutePath() + "/diag/lspd.db' && echo OK");
+                + path + "' '" + c.getFilesDir().getAbsolutePath() + "/diag/lspd.db'"
+                + " && chmod 666 '" + c.getFilesDir().getAbsolutePath() + "/diag/lspd.db' && echo OK");
         if (!copy.contains("OK")) {
             sb.append("配置库: 读取失败（不存在或 root 未授权）\n");
             return sb.toString();
@@ -315,6 +341,7 @@ final class Diag {
                     s.close();
                 }
             }
+            sb.append("\n  ⇒ 本模块登记: ").append(selfCheck(db)).append('\n');
         } catch (Throwable e) {
             sb.append("配置库读取失败: ").append(e).append('\n');
         } finally {
@@ -325,6 +352,67 @@ final class Diag {
                 }
             }
             su("rm -rf '" + c.getFilesDir().getAbsolutePath() + "/diag'");
+        }
+        return sb.toString();
+    }
+
+    /**
+     * 一句话结论：LSPosed 里本模块「登记了吗 / 开没开 / 作用域里有桌面吗」。
+     * 这三件事就是注入失败的全部常见原因，别再让人翻表。
+     */
+    private static String selfCheck(SQLiteDatabase db) {
+        StringBuilder sb = new StringBuilder();
+        String mid = Const.MODULE_PKG;
+        int reg = 0;
+        try {
+            Cursor cu = db.rawQuery("SELECT COUNT(*) FROM modules WHERE module_pkg_name=?",
+                    new String[]{mid});
+            if (cu.moveToFirst()) {
+                reg = cu.getInt(0);
+            }
+            cu.close();
+        } catch (Throwable ignored) {
+        }
+        sb.append(reg > 0 ? "已登记" : "未登记（LSPosed 根本不认识本模块）");
+
+        boolean sawEnabledCol = false;
+        boolean on = false;
+        try {
+            Cursor t = db.rawQuery("SELECT name FROM sqlite_master WHERE type='table'", null);
+            java.util.List<String> tables = new java.util.ArrayList<>();
+            while (t.moveToNext()) {
+                tables.add(t.getString(0));
+            }
+            t.close();
+            for (String tab : tables) {
+                java.util.List<String> cols = new java.util.ArrayList<>();
+                Cursor pc = db.rawQuery("PRAGMA table_info(\"" + tab + "\")", null);
+                while (pc.moveToNext()) {
+                    cols.add(pc.getString(pc.getColumnIndexOrThrow("name")));
+                }
+                pc.close();
+                if (!cols.contains("module_pkg_name") || !cols.contains("enabled")) {
+                    continue;
+                }
+                sawEnabledCol = true;
+                Cursor cu = db.rawQuery("SELECT enabled FROM \"" + tab
+                        + "\" WHERE module_pkg_name=?", new String[]{mid});
+                while (cu.moveToNext()) {
+                    if (cu.getInt(0) == 1) {
+                        on = true;
+                        sb.append(" · ").append(tab).append("=已启用");
+                    } else {
+                        sb.append(" · ").append(tab).append("=未启用 ← 就是这里");
+                    }
+                }
+                cu.close();
+            }
+        } catch (Throwable ignored) {
+        }
+        if (!sawEnabledCol) {
+            sb.append(" · 没找到 enabled 列（老版本？）");
+        } else if (!on) {
+            sb.append(" · 结论：模块开关是关的，注入不可能生效");
         }
         return sb.toString();
     }

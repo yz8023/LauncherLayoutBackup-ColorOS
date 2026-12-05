@@ -287,9 +287,8 @@ final class ScopeManager {
             sb.append("回读校验：").append(verify).append('\n');
             Diag.su("rm -rf '" + work + "'");
 
-            sb.append("\n👉 下一步：点「重启桌面进程」，再「重新检测全部」。\n")
-                    .append("若还是不行，重启手机一次（LSPosed 守护进程开机才重读配置）。\n")
-                    .append("想反悔：把 ").append(bakInPlace).append(" 拷回原名即可。");
+            sb.append("\n已自动重启桌面并复检；仍无效就重启手机一次。\n")
+                    .append("备份：").append(bakInPlace);
             return sb.toString();
         } catch (Throwable t) {
             Diag.su("rm -rf '" + work + "'");
@@ -297,81 +296,147 @@ final class ScopeManager {
         }
     }
 
-    /** 往私有副本里写入 enabled=1 + scope 一行。返回结果文本。 */
+    /**
+     * 往私有副本里写「注册 + 启用 + 作用域」。
+     *
+     * <p>真实表结构（LSPosed 1.9.x 实测，2026-12 RMX3888 / Android 16）：
+     * <pre>
+     * modules        (module_pkg_name PK, apk_path)
+     * modules_state  (module_pkg_name, user_id, enabled, scope_request_blocked, PK(module_pkg_name,user_id))
+     * scope          (module_pkg_name, app_pkg_name, user_id, PK(三者))
+     * </pre>
+     * 老版本把 enabled 直接放在 modules 里 —— 所以这里**不写死表名**：
+     * 谁有「模块名列 + enabled 列」就当启用表用。1.4.0 就是因为写死了
+     * {@code modules.enabled} 才导致「作用域写了但模块仍是关闭状态」。
+     */
     private static String modify(Context c, File dbFile, String target) {
         SQLiteDatabase db = null;
         try {
             db = SQLiteDatabase.openDatabase(dbFile.getAbsolutePath(), null,
                     SQLiteDatabase.OPEN_READWRITE);
-            String mid = Const.MODULE_PKG;
+            final String mid = Const.MODULE_PKG;
+            final String apk = c.getApplicationInfo().sourceDir;
+            final int uid = android.os.Process.myUid() / 100000;
 
             List<String> tables = tables(db);
             StringBuilder sb = new StringBuilder();
             sb.append("库内表：").append(tables).append('\n');
-            if (!tables.contains("modules") || !tables.contains("scope")) {
-                return "❌ 这不是预期的 LSPosed 配置库（缺 modules / scope 表），已放弃写入";
+            if (!tables.contains("modules")) {
+                return "❌ 这不是 LSPosed 配置库（没有 modules 表），已放弃写入";
             }
 
-            // 1) modules：确保本模块那行存在且 enabled=1
+            // ---------- 1) modules：确保有本模块这一行，并刷新 apk_path ----------
             List<String> mcols = columns(db, "modules");
-            String enabledCol = pick(mcols, "enabled", "enable");
-            String midCol = pick(mcols, "mid", "module", "module_pkg_name", "pkg");
-            if (midCol == null) {
-                return "❌ modules 表里找不到模块名列：" + mcols;
+            String key = pick(mcols, "module_pkg_name", "mid", "module", "package_name", "pkg");
+            if (key == null) {
+                return "❌ modules 表里找不到模块名列（" + mcols + "），已放弃写入";
             }
-            boolean rowExists = false;
-            Cursor mc = null;
-            try {
-                mc = db.rawQuery("SELECT " + (enabledCol == null ? "*" : enabledCol)
-                        + " FROM modules WHERE " + midCol + "=?", new String[]{mid});
-                rowExists = mc.moveToFirst();
-            } finally {
-                if (mc != null) {
-                    mc.close();
-                }
+            boolean hadRow = rowCount(db, "modules", key, mid) > 0;
+            android.content.ContentValues mcv = new android.content.ContentValues();
+            mcv.put(key, mid);
+            String apkCol = pick(mcols, "apk_path", "path", "apk");
+            if (apkCol != null) {
+                mcv.put(apkCol, apk);
             }
-            if (!rowExists) {
-                android.content.ContentValues cv = new android.content.ContentValues();
-                cv.put(midCol, mid);
-                if (enabledCol != null) {
-                    cv.put(enabledCol, 1);
-                }
-                db.insertWithOnConflict("modules", null, cv, SQLiteDatabase.CONFLICT_IGNORE);
-                sb.append("modules：新增 ").append(mid).append(" 行并启用到 1\n");
-            } else if (enabledCol != null) {
-                android.content.ContentValues cv = new android.content.ContentValues();
-                cv.put(enabledCol, 1);
-                db.update("modules", cv, midCol + "=?", new String[]{mid});
-                sb.append("modules：已确保启用（").append(enabledCol).append("=1）\n");
+            if (hadRow) {
+                db.update("modules", mcv, key + "=?", new String[]{mid});
+                sb.append("modules：已有记录，已刷新 apk_path\n");
             } else {
-                sb.append("modules：已有行（表里没有 enabled 列，跳过）\n");
+                db.insertWithOnConflict("modules", null, mcv, SQLiteDatabase.CONFLICT_IGNORE);
+                sb.append("modules：已注册本模块\n");
             }
 
-            // 2) scope：插入桌面包
+            // ---------- 2) 启用表：modules_state（新）或 modules.enabled（旧） ----------
+            boolean enabledDone = false;
+            for (String t : tables) {
+                if ("modules".equals(t)) {
+                    continue;
+                }
+                List<String> cols = columns(db, t);
+                String k = pick(cols, "module_pkg_name", "mid", "module", "package_name");
+                String en = pick(cols, "enabled", "enable");
+                if (k == null || en == null) {
+                    continue;
+                }
+                String userCol = pick(cols, "user_id", "user", "userId");
+                String blockCol = pick(cols, "scope_request_blocked");
+                // 表里已有哪几个 user_id？逐个都设成启用（多用户 / 分身）
+                List<Integer> users = new ArrayList<>();
+                if (userCol != null) {
+                    users.addAll(userIds(db, t, k, mid, userCol));
+                    if (!users.contains(uid)) {
+                        users.add(uid);
+                    }
+                } else {
+                    users.add(-1);
+                }
+                for (int u : users) {
+                    android.content.ContentValues ev = new android.content.ContentValues();
+                    ev.put(k, mid);
+                    ev.put(en, 1);
+                    if (userCol != null && u >= 0) {
+                        ev.put(userCol, u);
+                    }
+                    if (blockCol != null) {
+                        ev.put(blockCol, 0);
+                    }
+                    boolean has = userCol == null
+                            ? rowCount(db, t, k, mid) > 0
+                            : rowCountUser(db, t, k, mid, userCol, u) > 0;
+                    if (has) {
+                        String where = k + "=?";
+                        List<String> args = new ArrayList<>();
+                        args.add(mid);
+                        if (userCol != null && u >= 0) {
+                            where += " AND " + userCol + "=?";
+                            args.add(String.valueOf(u));
+                        }
+                        db.update(t, ev, where, args.toArray(new String[0]));
+                    } else {
+                        db.insertWithOnConflict(t, null, ev, SQLiteDatabase.CONFLICT_REPLACE);
+                    }
+                    sb.append(t).append("：已启用（").append(en).append("=1")
+                            .append(userCol == null ? "" : " · user " + u).append("）\n");
+                }
+                enabledDone = true;
+            }
+            if (!enabledDone) {
+                String en = pick(mcols, "enabled");
+                if (en != null) {
+                    android.content.ContentValues ev = new android.content.ContentValues();
+                    ev.put(en, 1);
+                    db.update("modules", ev, key + "=?", new String[]{mid});
+                    sb.append("modules：已启用（").append(en).append("=1）\n");
+                } else {
+                    sb.append("⚠️ 没找到任何启用列（表里既没有 modules_state 也没有 enabled）\n");
+                }
+            }
+
+            // ---------- 3) scope：插入桌面包 ----------
             List<String> scols = columns(db, "scope");
-            String sMid = pick(scols, "mid", "module", "module_pkg_name", "module_pkg");
+            String sMid = pick(scols, "module_pkg_name", "mid", "module", "module_pkg");
             String sPkg = pick(scols, "app_pkg_name", "package_name", "pkg_name", "pkg", "app_pkg");
             if (sMid == null || sPkg == null) {
-                return "❌ scope 表结构不认识（列：" + scols + "），已放弃写入";
+                return sb + "❌ scope 表结构不认识（列：" + scols + "），已放弃写入";
             }
             if (hasScopeRow(db, sMid, sPkg, mid, target)) {
-                sb.append("scope：已存在 「").append(target).append("」，无需写入\n");
-                return sb.toString();
-            }
-            android.content.ContentValues scv = new android.content.ContentValues();
-            for (String col : scols) {
-                if (col.equals(sMid)) {
-                    scv.put(col, mid);
-                } else if (col.equals(sPkg)) {
-                    scv.put(col, target);
-                } else if (col.toLowerCase(Locale.US).contains("user")) {
-                    scv.put(col, android.os.Process.myUid() / 100000);
-                } else {
-                    scv.putNull(col);
+                sb.append("scope：已有 「").append(target).append("」\n");
+            } else {
+                android.content.ContentValues scv = new android.content.ContentValues();
+                for (String col : scols) {
+                    if (col.equals(sMid)) {
+                        scv.put(col, mid);
+                    } else if (col.equals(sPkg)) {
+                        scv.put(col, target);
+                    } else if (col.toLowerCase(Locale.US).contains("user")) {
+                        scv.put(col, uid);
+                    } else {
+                        scv.putNull(col);
+                    }
                 }
+                db.insertWithOnConflict("scope", null, scv, SQLiteDatabase.CONFLICT_IGNORE);
+                sb.append("scope：已写入 「").append(target).append("」\n");
             }
-            db.insertWithOnConflict("scope", null, scv, SQLiteDatabase.CONFLICT_IGNORE);
-            sb.append("scope：已写入 「").append(target).append("」\n");
             return sb.toString();
         } catch (Throwable t) {
             return "❌ 写库异常：" + t;
@@ -385,6 +450,50 @@ final class ScopeManager {
         }
     }
 
+    private static int rowCount(SQLiteDatabase db, String table, String keyCol, String mid) {
+        return count(db, "SELECT COUNT(*) FROM \"" + table + "\" WHERE " + keyCol + "=?", new String[]{mid});
+    }
+
+    private static int rowCountUser(SQLiteDatabase db, String table, String keyCol, String mid,
+                                    String userCol, int user) {
+        return count(db, "SELECT COUNT(*) FROM \"" + table + "\" WHERE " + keyCol + "=? AND "
+                + userCol + "=?", new String[]{mid, String.valueOf(user)});
+    }
+
+    private static int count(SQLiteDatabase db, String sql, String[] args) {
+        Cursor cu = null;
+        try {
+            cu = db.rawQuery(sql, args);
+            return cu.moveToFirst() ? cu.getInt(0) : 0;
+        } catch (Throwable t) {
+            return 0;
+        } finally {
+            if (cu != null) {
+                cu.close();
+            }
+        }
+    }
+
+    /** 该模块在启用表里已经存在的 user_id 列表。 */
+    private static List<Integer> userIds(SQLiteDatabase db, String table, String keyCol,
+                                         String mid, String userCol) {
+        List<Integer> out = new ArrayList<>();
+        Cursor cu = null;
+        try {
+            cu = db.rawQuery("SELECT " + userCol + " FROM \"" + table + "\" WHERE " + keyCol + "=?",
+                    new String[]{mid});
+            while (cu.moveToNext()) {
+                out.add(cu.getInt(0));
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (cu != null) {
+                cu.close();
+            }
+        }
+        return out;
+    }
+
     private static String verifyScope(File f, String target) {
         SQLiteDatabase db = null;
         try {
@@ -395,8 +504,9 @@ final class ScopeManager {
             if (sMid == null || sPkg == null) {
                 return "表结构不认识";
             }
-            return hasScopeRow(db, sMid, sPkg, Const.MODULE_PKG, target)
-                    ? "已确认库里有 「" + target + "」" : "写回后没查到，可能被守护进程覆盖";
+            boolean has = hasScopeRow(db, sMid, sPkg, Const.MODULE_PKG, target);
+            boolean on = isEnabled(db);
+            return (has ? "作用域 ✓" : "作用域 ✗") + " / " + (on ? "已启用 ✓" : "未启用 ✗");
         } catch (Throwable t) {
             return "读取失败：" + t;
         } finally {
@@ -407,6 +517,34 @@ final class ScopeManager {
                 }
             }
         }
+    }
+
+    /** 回读：本模块在启用表里是不是 enabled=1。 */
+    private static boolean isEnabled(SQLiteDatabase db) {
+        for (String t : tables(db)) {
+            List<String> cols = columns(db, t);
+            String k = pick(cols, "module_pkg_name", "mid", "module", "package_name");
+            String en = pick(cols, "enabled", "enable");
+            if (k == null || en == null) {
+                continue;
+            }
+            Cursor cu = null;
+            try {
+                cu = db.rawQuery("SELECT " + en + " FROM \"" + t + "\" WHERE " + k + "=?",
+                        new String[]{Const.MODULE_PKG});
+                while (cu.moveToNext()) {
+                    if (cu.getInt(0) == 1) {
+                        return true;
+                    }
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                if (cu != null) {
+                    cu.close();
+                }
+            }
+        }
+        return false;
     }
 
     private static boolean hasScopeRow(SQLiteDatabase db, String midCol, String pkgCol,

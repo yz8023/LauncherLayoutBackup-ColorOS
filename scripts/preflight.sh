@@ -57,6 +57,18 @@ need "首页一键获取适配信息"        src/com/su/launcherlayout/PageHome.
 need "适配信息打包 zip"           src/com/su/launcherlayout/AdaptExport.java "llb_adapt_"
 need "service jar 进 dex"        build_linux.sh "SERVICE_JAR"
 
+echo "== v1.5.0：真机真实表结构 / 导出修复 =="
+need "启用表不写死(modules_state)" src/com/su/launcherlayout/ScopeManager.java "modules_state"
+need "模块名/启用列现场识别"      src/com/su/launcherlayout/ScopeManager.java "scope_request_blocked"
+need "root 拷库后 chmod"          src/com/su/launcherlayout/Diag.java "chmod 666"
+need "导出跳过图标缓存"           src/com/su/launcherlayout/AdaptExport.java "app_icons"
+need "导出走一次 cp"              src/com/su/launcherlayout/AdaptExport.java "chmod -R 666"
+need "分享用 ContentProvider"     src/com/su/launcherlayout/ShareProvider.java "openFile"
+need "导出后可直接发送"           src/com/su/launcherlayout/MainActivity.java "ACTION_SEND"
+need "Manifest 声明 ShareProvider" AndroidManifest.xml "com.su.launcherlayout.share"
+need "诊断结论(是否启用)"         src/com/su/launcherlayout/Diag.java "就是这里"
+need "守护进程日志进诊断"          src/com/su/launcherlayout/Diag.java "lspd/log"
+
 echo "== 恶意回退检查（不该再出现的旧代码）=="
 for f in PageHome PageExtract PageBackup PageSettings; do
   if grep -q "重启桌面进程\", \"让模块注入" "src/com/su/launcherlayout/$f.java" 2>/dev/null; then

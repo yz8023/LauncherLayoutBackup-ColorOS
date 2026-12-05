@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.su.launcherlayout"
-    android:versionCode="42"
-    android:versionName="1.4.0">
+    android:versionCode="43"
+    android:versionName="1.5.0">
 
     <!-- 分组提取：按包名查询应用信息（名称/版本/图标/APK 路径） -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
@@ -37,5 +37,12 @@
             android:name="io.github.libxposed.service.XposedProvider"
             android:authorities="com.su.launcherlayout.XposedService"
             android:exported="true" />
+
+        <!-- 分享适配包用：把私有目录里的 zip 用 content:// 暴露出去（不用 androidx 的 FileProvider） -->
+        <provider
+            android:name="com.su.launcherlayout.ShareProvider"
+            android:authorities="com.su.launcherlayout.share"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 </manifest>

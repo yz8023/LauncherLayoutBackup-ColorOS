@@ -30,7 +30,11 @@ final class AdaptExport {
     private AdaptExport() {
     }
 
-    /** 打包并写到 Download，返回 zip 路径；失败返回 null（原因写进 out[0]）。 */
+    /**
+     * 打包并写到 Download，返回 zip 路径；失败返回 null。
+     *
+     * @param out 可选输出：[0]=失败原因 / 提示，[1]=App 专属外部目录副本路径，[2]=本地 zip 绝对路径
+     */
     static String export(Context c, String[] out) {
         File work = new File(c.getFilesDir(), "adapt");
         File zip = null;
@@ -109,39 +113,71 @@ final class AdaptExport {
                         "没找到 " + ScopeManager.LSPD_DB + "\n" + Diag.su("ls -l /data/adb/lspd 2>&1"));
             }
 
-            // ---------- 5) 桌面数据库 ----------
+            // ---------- 5) 桌面数据库（一次拷完 + chmod，别一个个来） ----------
             String dir = launcherDbDir(c);
             File dbOut = new File(work, "launcher_databases");
             dbOut.mkdirs();
+            String abs = dbOut.getAbsolutePath();
+            StringBuilder dbLog = new StringBuilder();
             if (dir != null) {
-                String names = Diag.su("ls '" + dir + "' 2>/dev/null | grep -E '\\.db$'").trim();
-                if (!names.isEmpty()) {
-                    for (String n : names.split("\n")) {
-                        n = n.trim();
-                        if (!n.isEmpty()) {
-                            copyOut(dir + "/" + n, new File(dbOut, n));
-                        }
-                    }
-                }
-                write(new File(work, "launcher_databases/_ls.txt"),
-                        "目录: " + dir + "\n" + Diag.su("ls -l '" + dir + "' 2>&1"));
+                // 只要排版库相关：launcher*.db / badge.db 等；跳过 app_icons.db（几十 MB 图标缓存，
+                // 而且 1.4.0 就是被它拖到大文件拷贝失败，整个目录只剩一个 app-prediction.db）
+                String cpOut = Diag.su("for f in '" + dir + "'/*.db; do "
+                        + "echo \"$f\" | grep -qiE 'app_icons|icons_cache' && continue; "
+                        + "cp -f \"$f\" '" + abs + "/' 2>/dev/null; done; "
+                        + "chmod -R 666 '" + abs + "' 2>/dev/null; chmod 777 '" + abs + "' 2>/dev/null; "
+                        + "ls -l '" + abs + "'").trim();
+                dbLog.append("目录: ").append(dir).append('\n').append(cpOut);
             } else {
-                write(new File(work, "launcher_databases/_ls.txt"), "没找到桌面数据库目录");
+                dbLog.append("没找到桌面数据库目录");
             }
+            write(new File(dbOut, "_ls.txt"), dbLog.toString());
+
+            // ---------- 5.5 LSPosed 守护进程日志 / 版本 ----------
+            write(new File(work, "lsposed.txt"),
+                    "== LSPosed 版本 ==\n"
+                            + Diag.su("cat /data/adb/modules/lsposed/module.prop 2>&1")
+                            + "\n== /data/adb/lspd ==\n"
+                            + Diag.su("ls -l /data/adb/lspd 2>&1")
+                            + "\n== /data/adb/lspd/modules ==\n"
+                            + Diag.su("ls -l /data/adb/lspd/modules 2>&1 | head -40")
+                            + "\n== 守护进程日志 ==\n"
+                            + Diag.su("L=$(ls -t /data/adb/lspd/log/* 2>/dev/null | head -3); "
+                            + "for f in $L; do echo \"### $f\"; tail -80 \"$f\"; done 2>&1"));
 
             // ---------- 6) 打 zip ----------
             zip = new File(c.getFilesDir(), "llb_adapt_" + Build.MODEL + "_" + stamp + ".zip");
             zipDir(work, zip);
 
+            // 6.1 一份给文件管理器（App 专属外部目录，免权限）
+            String extCopy = null;
+            try {
+                File extDir = c.getExternalFilesDir(null);
+                if (extDir != null) {
+                    File dst = new File(extDir, zip.getName());
+                    copyFile(zip, dst);
+                    extCopy = dst.getAbsolutePath();
+                }
+            } catch (Throwable ignored) {
+            }
+
+            // 6.2 一份到 Download（root）
             String remote = "/storage/emulated/0/Download/" + zip.getName();
             String r = Diag.su("mkdir -p /storage/emulated/0/Download && cp -f '"
                     + zip.getAbsolutePath() + "' '" + remote + "' && chmod 644 '" + remote + "' && echo OK");
             if (!r.contains("OK")) {
-                // root 拷不动就退回私有目录，至少能用「分享」拿到
                 if (out != null) {
-                    out[0] = "已打包到私有目录（root 拷贝失败）：" + zip.getAbsolutePath();
+                    out[0] = "Download 写入失败，已放在：" + (extCopy != null ? extCopy : zip.getAbsolutePath());
                 }
-                return zip.getAbsolutePath();
+                return extCopy != null ? extCopy : zip.getAbsolutePath();
+            }
+            if (out != null) {
+                if (out.length > 1) {
+                    out[1] = extCopy == null ? "" : extCopy;
+                }
+                if (out.length > 2) {
+                    out[2] = zip.getAbsolutePath();
+                }
             }
             return remote;
         } catch (Throwable t) {
@@ -182,6 +218,27 @@ final class AdaptExport {
         if (!r.contains("OK") || !dst.exists() || dst.length() == 0) {
             write(new File(dst.getAbsolutePath() + ".FAILED.txt"),
                     "拷贝失败: " + src + "\n输出: " + r);
+        }
+    }
+
+    private static void copyFile(File src, File dst) throws Exception {
+        FileInputStream in = new FileInputStream(src);
+        FileOutputStream out = new FileOutputStream(dst);
+        try {
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                out.write(buf, 0, n);
+            }
+        } finally {
+            try {
+                in.close();
+            } catch (Throwable ignored) {
+            }
+            try {
+                out.close();
+            } catch (Throwable ignored) {
+            }
         }
     }
 

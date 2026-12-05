@@ -1,6 +1,7 @@
 package com.su.launcherlayout;
 
 import android.app.AlertDialog;
+import android.content.Intent;
 import android.content.DialogInterface;
 import android.graphics.PorterDuff;
 import android.view.Gravity;
@@ -11,6 +12,8 @@ import android.widget.ScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+
+import java.io.File;
 
 /**
  * 单 Activity + 底部导航（仿 KernelSU 管理器的结构）。
@@ -433,8 +436,7 @@ public final class MainActivity extends BaseActivity {
         mGateFixRow.addView(fixRow2, UiKit.full(this, 6, 0));
 
         mGateFixRow.addView(UiKit.text(this,
-                "「一键申请作用域」：先请框架服务直接批准，框架不支持就用 root 直写 LSPosed 配置库"
-                        + "（写前自动备份到 Download）。改完一定要重启桌面进程。",
+                "「一键申请作用域」会自动启用模块、勾桌面、重启桌面（改前自动备份 LSPosed 配置）。",
                 Theme.onSurfaceVariant, 11f), UiKit.full(this, 6, 0));
         box.addView(mGateFixRow, UiKit.full(this, 0, 4));
 
@@ -454,11 +456,8 @@ public final class MainActivity extends BaseActivity {
     /** 第 2 项（LSPosed 作用域）没过时补一句「现在该点哪个」。按钮本身一直显示。 */
     private void showGateFix() {
         if (mGateLsposedDetail != null) {
-            mGateLsposedDetail.setText("桌面进程里没有本模块的代码。\n"
-                    + "① 点下面「打开 LSPosed 授予作用域」，勾选「系统桌面（"
-                    + Const.resolveTargetPkg(this) + "）」\n"
-                    + "② 回来点「重启桌面进程」（作用域改动要重启桌面才生效）\n"
-                    + "③ 再点「重新检测全部」");
+            mGateLsposedDetail.setText("桌面进程里没有本模块。点「一键申请作用域」即可"
+                    + "（会自动启用模块 + 勾选「" + Const.resolveTargetPkg(this) + "」+ 重启桌面）。");
         }
     }
 
@@ -480,26 +479,25 @@ public final class MainActivity extends BaseActivity {
         checkRootAsync();
     }
 
-    /** 一键申请作用域：先框架服务，再 root 直写配置库（写前自动备份）。 */
+    /**
+     * 一键申请作用域：先框架服务，再 root 直写配置库（写前自动备份）。
+     *
+     * <p>结果只用一句 toast 交代，详细过程全进日志面板 —— 之前弹一大段说明确实太吵。
+     */
     void grantScopeFix() {
         final String target = Const.resolveTargetPkg(this);
         UiLog.log("▶ 一键申请作用域：" + target);
-        toast("正在申请作用域…（框架若弹窗请点允许）");
+        toast("正在启用模块并申请作用域…");
         ScopeManager.autoGrantAsync(this, target, new ScopeManager.Callback() {
             @Override
             public void done(boolean ok, String summary) {
                 UiLog.log(summary);
-                new AlertDialog.Builder(MainActivity.this)
-                        .setTitle(ok ? "作用域已处理" : "没能自动完成")
-                        .setMessage(summary + "\n\n下一步：重启桌面进程 → 重新检测全部。")
-                        .setPositiveButton("重启桌面进程", new DialogInterface.OnClickListener() {
-                            @Override
-                            public void onClick(DialogInterface d, int w) {
-                                restartaAndRecheck();
-                            }
-                        })
-                        .setNegativeButton("关闭", null)
-                        .show();
+                boolean good = summary.contains("已启用 ✓") || summary.contains("框架已批准")
+                        || summary.contains("已经在作用域");
+                toast(good ? "✅ 已启用并授权，正在重启桌面…" : "没能自动完成，详情见下方日志");
+                if (good) {
+                    restartaAndRecheck();
+                }
             }
         });
     }
@@ -517,14 +515,14 @@ public final class MainActivity extends BaseActivity {
         }, 2500);
     }
 
-    /** 一键适配信息：收集 + 打包 zip 到 Download。 */
+    /** 一键适配信息：收集 + 打包 zip，然后直接给「发送」按钮，不用去文件管理器找。 */
     void exportAdapt() {
-        toast("正在打包（3~10 秒）…");
+        toast("正在打包…");
         UiLog.log("▶ 一键获取适配信息");
         new Thread(new Runnable() {
             @Override
             public void run() {
-                final String[] note = new String[1];
+                final String[] note = new String[3];
                 final String path = AdaptExport.export(MainActivity.this, note);
                 H.post(new Runnable() {
                     @Override
@@ -535,16 +533,50 @@ public final class MainActivity extends BaseActivity {
                             return;
                         }
                         UiLog.log("📦 适配包: " + path);
+                        final File local = note[2] == null ? null : new File(note[2]);
                         new AlertDialog.Builder(MainActivity.this)
-                                .setTitle("已打包")
-                                .setMessage(path + "\n\n把这个文件发回即可适配 / 定位问题。\n"
-                                        + "内含：诊断报告、LSPosed 配置库、桌面数据库原件、日志。")
-                                .setPositiveButton("知道了", null)
+                                .setTitle("适配包已生成")
+                                .setMessage(new File(path).getName()
+                                        + "\n\n点「发送」直接发给别人（微信/邮件/任意 App），"
+                                        + "不用去文件管理器里找。")
+                                .setPositiveButton("发送", new DialogInterface.OnClickListener() {
+                                    @Override
+                                    public void onClick(DialogInterface d, int w) {
+                                        shareFile(local, "application/zip");
+                                    }
+                                })
+                                .setNeutralButton("复制路径", new DialogInterface.OnClickListener() {
+                                    @Override
+                                    public void onClick(DialogInterface d, int w) {
+                                        copyPath(path);
+                                    }
+                                })
+                                .setNegativeButton("关闭", null)
                                 .show();
                     }
                 });
             }
         }, "llb-adapt").start();
+    }
+
+    /** 用系统分享面板把文件发出去（走自己的 ShareProvider，不用 file:// ）。 */
+    private void shareFile(File f, String mime) {
+        if (f == null || !f.exists()) {
+            toast("文件不见了，请重新生成");
+            return;
+        }
+        try {
+            android.net.Uri uri = ShareProvider.uriFor(f);
+            Intent send = new Intent(Intent.ACTION_SEND);
+            send.setType(mime);
+            send.putExtra(Intent.EXTRA_STREAM, uri);
+            send.putExtra(Intent.EXTRA_SUBJECT, f.getName());
+            send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(Intent.createChooser(send, "发送 " + f.getName()));
+        } catch (Throwable t) {
+            UiLog.log("❌ 分享失败：" + t);
+            toast("分享失败：" + t.getClass().getSimpleName());
+        }
     }
 
     /** 版本号，显示在检查页上，方便确认装的是哪一版。 */

@@ -357,6 +357,19 @@ LauncherLayoutBackup-ColorOS/
   桌面 databases 原件、getprop、包名清单、进程表、日志 —— **模块没注入也能打包**。
 - 版本号显示在检查页与首页副标题上，装没装上新版一眼就能看出来。
 
+## 6.13 v1.5.0：按真机数据修正作用域写入、诊断包修复
+
+见 **[docs/作用域与适配包.md](docs/作用域与适配包.md)** 第 6 节。
+
+- 真机实测 LSPosed 的表是 `modules(module_pkg_name, apk_path)` + **`modules_state(..., enabled)`** + `scope(...)`。
+  1.4.0 去找了并不存在的 `modules.enabled`，于是「模块启用」这一步被跳过 —— 作用域写了、模块仍然关着，
+  桌面进程自然不会注入。v1.5.0 改成**扫描所有表、现场识别「模块名列 + enabled 列」**，多用户逐个置 1。
+- 诊断包三处修复：root 拷库后补 `chmod 666`（否则全是 Permission denied）、
+  跳过 26 MB 的 `app_icons.db` 并一次批量拷贝、导出后弹窗直接给「发送」按钮（自己的 ContentProvider + ACTION_SEND）。
+- 诊断新增：LSPosed 版本、`/data/adb/lspd/modules` 清单、守护进程日志、
+  以及一句结论「本模块 登记 / 启用 / 作用域」。
+- 申请作用域不再弹一大段说明，只留一句 toast，细节进日志面板。
+
 ## 7. 已知边界（请先读）
 
 - **关机前备份是尽力而为**。`ACTION_SHUTDOWN` 是系统保护广播，
