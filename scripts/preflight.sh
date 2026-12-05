@@ -149,6 +149,17 @@ need "zip 构建"                  src/com/su/launcherlayout/PageExtract.java "b
 need "zip 重名保护"              src/com/su/launcherlayout/PageExtract.java "used.add(uniq)"
 need "未命名文件夹(不再用id)"     src/com/su/launcherlayout/BackupEngine.java "未命名文件夹"
 
+echo "== v1.6.1：备份可读可编辑（文件夹改名）+ 缺失应用检查 =="
+need "备份编辑引擎"              src/com/su/launcherlayout/BackupEdit.java "final class BackupEdit"
+need "自动识别条目表"            src/com/su/launcherlayout/BackupEdit.java "resolveSchema"
+need "列出备份里的文件夹"        src/com/su/launcherlayout/BackupEdit.java "static List<Folder> folders"
+need "文件夹改名(回读校验)"      src/com/su/launcherlayout/BackupEdit.java "写入后回读不一致"
+need "改名留 .bak"               src/com/su/launcherlayout/BackupEdit.java ".bak"
+need "备份页编辑入口"            src/com/su/launcherlayout/PageBackup.java "openEdit"
+need "备份页恢复+编辑两按钮"     src/com/su/launcherlayout/PageBackup.java "编辑"
+need "缺失应用对比"              src/com/su/launcherlayout/PageBackup.java "missingAppsFlow"
+need "恢复前说清缺失语义"        src/com/su/launcherlayout/BaseActivity.java "不会被卸载"
+
 echo "== 恶意回退检查（不该再出现的旧代码）=="
 forbid "不再拿数据库 id 当文件夹名" "\"文件夹 \" + fid"
 forbid "不再限制「不放 Download」"   "不要放 Download"

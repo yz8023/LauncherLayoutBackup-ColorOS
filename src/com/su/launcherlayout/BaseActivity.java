@@ -553,7 +553,11 @@ abstract class BaseActivity extends Activity {
                         + "将覆盖当前桌面布局。\n\n"
                         + "· 备份网格 " + backupGrid + " / 当前网格 " + currentGrid + "\n"
                         + "· 恢复前会先自动备份当前状态，恢复后桌面会自动重启\n"
-                        + "· 恢复需要 root（首次会弹一次 KernelSU 授权）")
+                        + "· 恢复需要 root（首次会弹一次 KernelSU 授权）\n\n"
+                        + "注意：恢复是把整个桌面数据库换回备份那一刻。\n"
+                        + "备份之后新装的应用不会被卸载，但桌面上会没有它的图标/位置，"
+                        + "可以从应用列表手动加回。\n"
+                        + "想先看是哪些：备份页 →「编辑」→「检查已安装但备份里没有的应用」。")
                 .setPositiveButton("恢复", new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {

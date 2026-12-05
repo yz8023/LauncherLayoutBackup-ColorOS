@@ -6,6 +6,7 @@ import android.graphics.drawable.ColorDrawable;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.BaseAdapter;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
@@ -149,6 +150,212 @@ final class PageBackup extends Page {
     }
 
     // ================================================================== 适配器
+
+    // ================================================================== 编辑备份
+
+    private String dirPath(String dir) {
+        String root = host.rootPath == null ? "" : host.rootPath;
+        while (root.endsWith("/")) {
+            root = root.substring(0, root.length() - 1);
+        }
+        return root + "/" + dir;
+    }
+
+    private void openEdit(final String dir) {
+        final String[] actions = {
+                "文件夹改名",
+                "查看文件夹（名称 + 应用数）",
+                "检查「已安装但备份里没有」的应用"
+        };
+        new AlertDialog.Builder(host)
+                .setTitle("编辑这份备份")
+                .setItems(actions, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int which) {
+                        if (which == 0) {
+                            renameFolderFlow(dir);
+                        } else if (which == 1) {
+                            listFoldersFlow(dir);
+                        } else {
+                            missingAppsFlow(dir);
+                        }
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void listFoldersFlow(final String dir) {
+        host.toast("正在读取备份…");
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                String msg;
+                try {
+                    java.util.List<BackupEdit.Folder> fs = BackupEdit.folders(host, dirPath(dir));
+                    if (fs.isEmpty()) {
+                        msg = "这份备份里没有文件夹（应用都直接在桌面上）";
+                    } else {
+                        StringBuilder sb = new StringBuilder("共 " + fs.size() + " 个文件夹：\n\n");
+                        for (BackupEdit.Folder f : fs) {
+                            sb.append("· ").append(f.line()).append('\n');
+                        }
+                        msg = sb.toString().trim();
+                    }
+                } catch (Throwable t) {
+                    msg = "读取失败：" + t.getMessage();
+                }
+                showLater("备份里的文件夹", msg);
+            }
+        }, "llb-bk-folders").start();
+    }
+
+    private void renameFolderFlow(final String dir) {
+        host.toast("正在读取备份…");
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final java.util.List<BackupEdit.Folder> fs;
+                try {
+                    fs = BackupEdit.folders(host, dirPath(dir));
+                } catch (Throwable t) {
+                    showLater("读取失败", String.valueOf(t.getMessage()));
+                    return;
+                }
+                host.H.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (fs.isEmpty()) {
+                            new AlertDialog.Builder(host)
+                                    .setTitle("没有可改名的文件夹")
+                                    .setMessage("这份备份里没有文件夹（应用都直达桌面）。")
+                                    .setPositiveButton("知道了", null)
+                                    .show();
+                            return;
+                        }
+                        final String[] labels = new String[fs.size()];
+                        for (int i = 0; i < fs.size(); i++) {
+                            labels[i] = fs.get(i).line();
+                        }
+                        new AlertDialog.Builder(host)
+                                .setTitle("选一个文件夹改名")
+                                .setItems(labels, new DialogInterface.OnClickListener() {
+                                    @Override
+                                    public void onClick(DialogInterface d, int which) {
+                                        askNewName(dir, fs.get(which));
+                                    }
+                                })
+                                .setNegativeButton("取消", null)
+                                .show();
+                    }
+                });
+            }
+        }, "llb-bk-rename").start();
+    }
+
+    private void askNewName(final String dir, final BackupEdit.Folder f) {
+        final EditText input = new EditText(host);
+        input.setSingleLine(true);
+        input.setTextSize(14f);
+        input.setTextColor(Theme.onSurface);
+        input.setText(f.title);
+        input.setSelection(input.getText().length());
+        LinearLayout box = UiKit.column(host);
+        UiKit.pad(host, box, 20, 8, 0);
+        box.addView(input, UiKit.full(host, 0, 0));
+        new AlertDialog.Builder(host)
+                .setTitle("把「" + f.title + "」改成")
+                .setView(box)
+                .setPositiveButton("保存", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int which) {
+                        final String newName = input.getText().toString().trim();
+                        if (newName.isEmpty()) {
+                            host.toast("名字不能为空");
+                            return;
+                        }
+                        host.toast("正在写入备份…");
+                        new Thread(new Runnable() {
+                            @Override
+                            public void run() {
+                                String msg;
+                                try {
+                                    msg = BackupEdit.renameFolder(host, dirPath(dir), f.id, newName);
+                                } catch (Throwable t) {
+                                    msg = "改名失败：" + t.getMessage();
+                                }
+                                showLater("改名结果", msg);
+                            }
+                        }, "llb-bk-rename2").start();
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void missingAppsFlow(final String dir) {
+        host.toast("正在对比已安装应用…");
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                String msg;
+                try {
+                    java.util.Set<String> inBackup = BackupEdit.packages(host, dirPath(dir));
+                    android.content.pm.PackageManager pm = host.getPackageManager();
+                    java.util.List<android.content.pm.ApplicationInfo> installed =
+                            pm.getInstalledApplications(0);
+                    java.util.List<String> missing = new java.util.ArrayList<String>();
+                    for (android.content.pm.ApplicationInfo ai : installed) {
+                        if (pm.getLaunchIntentForPackage(ai.packageName) == null) {
+                            continue;   // 没有启动图标的不算（系统组件、服务）
+                        }
+                        if (!inBackup.contains(ai.packageName)) {
+                            try {
+                                missing.add(pm.getApplicationLabel(ai) + "（" + ai.packageName + "）");
+                            } catch (Throwable ignored) {
+                                missing.add(ai.packageName);
+                            }
+                        }
+                    }
+                    java.util.Collections.sort(missing);
+                    if (missing.isEmpty()) {
+                        msg = "很好：已安装的应用在这份备份里都有。";
+                    } else {
+                        StringBuilder sb = new StringBuilder();
+                        sb.append("备份里有 ").append(inBackup.size()).append(" 个包名；手机上有 ")
+                                .append(missing.size()).append(" 个应用不在这份备份里：\n\n");
+                        int shown = 0;
+                        for (String s : missing) {
+                            if (shown++ >= 20) {
+                                sb.append("… 还有 ").append(missing.size() - 20).append(" 个\n");
+                                break;
+                            }
+                            sb.append("· ").append(s).append('\n');
+                        }
+                        sb.append("\n恢复后：它们不会被卸载，只是桌面上没有了，"
+                                + "仍能在应用列表/系统设置里找到，可以手动拖回桌面。");
+                        msg = sb.toString();
+                    }
+                } catch (Throwable t) {
+                    msg = "对比失败：" + t.getMessage();
+                }
+                showLater("备份里没有的应用", msg);
+            }
+        }, "llb-bk-missing").start();
+    }
+
+    private void showLater(final String title, final String msg) {
+        host.H.post(new Runnable() {
+            @Override
+            public void run() {
+                new AlertDialog.Builder(host)
+                        .setTitle(title == null ? "提示" : title)
+                        .setMessage(msg)
+                        .setPositiveButton("知道了", null)
+                        .show();
+            }
+        });
+    }
 
     private final class Adapter extends BaseAdapter {
         @Override
