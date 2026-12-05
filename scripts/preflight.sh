@@ -83,8 +83,8 @@ fi
 echo "== v1.5.2：官方优先 + 备用 root 修好 + 不再误报未激活 =="
 need "官方申请是主路径"            src/com/su/launcherlayout/ScopeManager.java "MODE_OFFICIAL"
 need "备用 root 独立入口"          src/com/su/launcherlayout/ScopeManager.java "MODE_ROOT"
-need "官方走 requestScope"         src/com/su/launcherlayout/ScopeManager.java "requestViaService"
-need "开关状态只读不改库"          src/com/su/launcherlayout/ScopeManager.java "enabledState()"
+need "官方走 requestScope"         src/com/su/launcherlayout/ScopeManager.java "requestScope(ask"
+need "开关状态只读不改库"          src/com/su/launcherlayout/ScopeManager.java "static String enabledState(String target)"
 need "备用写库回读校验"            src/com/su/launcherlayout/ScopeManager.java "grantViaRoot"
 need "心跳文件(证明已注入)"        src/com/su/launcherlayout/Bridge.java "llb_bridge_ready"
 need "读心跳"                      src/com/su/launcherlayout/ScopeManager.java "heartbeatFile"
@@ -106,6 +106,17 @@ need "写库后回读 enabled"      src/com/su/launcherlayout/ScopeManager.java 
 need "守护日志取证"            src/com/su/launcherlayout/ScopeManager.java "daemonLogTail"
 need "改库后引导重启"          src/com/su/launcherlayout/MainActivity.java "promptReboot"
 need "诊断含心跳"              src/com/su/launcherlayout/Diag.java "心跳文件: "
+
+echo "== v1.5.4：按 LSPosed 真实表结构写库 + 官方申请不再短路 =="
+need "官方申请每次都发"        src/com/su/launcherlayout/ScopeManager.java "fireScopeRequest"
+need "申请不等回调(通知栏确认)" src/com/su/launcherlayout/ScopeManager.java "已向 LSPosed 发出作用域申请"
+need "写 modules.enabled"      src/com/su/launcherlayout/ScopeManager.java "modules.enabled=1"
+need "scope 用数字 mid"        src/com/su/launcherlayout/ScopeManager.java "keyIsMid"
+need "取本模块 mid"            src/com/su/launcherlayout/ScopeManager.java "moduleId(db"
+need "清 scope_request_blocked" src/com/su/launcherlayout/ScopeManager.java "scope_request_blocked=0"
+need "私有目录可写(防只读库)"  src/com/su/launcherlayout/ScopeManager.java "chmod 777"
+need "转 App 属主副本"         src/com/su/launcherlayout/ScopeManager.java "已转为 App 属主副本"
+need "开关状态报具体数值"      src/com/su/launcherlayout/ScopeManager.java "enabled=1"
 
 echo "== 恶意回退检查（不该再出现的旧代码）=="
 for f in PageHome PageExtract PageBackup PageSettings; do

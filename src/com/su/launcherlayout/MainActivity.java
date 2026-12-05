@@ -471,9 +471,9 @@ public final class MainActivity extends BaseActivity {
     /** 第 2 项（LSPosed 作用域）没过时补一句「现在该点哪个」。按钮本身一直显示。 */
     private void showGateFix() {
         if (mGateLsposedDetail != null) {
-            mGateLsposedDetail.setText("桌面进程里还没有本模块。步骤：①「申请作用域（官方）」；"
-                    + "②「去 LSPosed 启用模块」拨开开关（勾选「" + Const.resolveTargetPkg(this)
-                    + "」）；③「重启桌面进程」。");
+            mGateLsposedDetail.setText("桌面进程里还没有本模块。步骤：①「申请作用域（官方）」→ 通知栏点「允许」"
+                    + "（批准会同时打开模块开关）；② 没通知就用「备用：root 改库」；"
+                    + "③ 重启手机（勾选「" + Const.resolveTargetPkg(this) + "」这台一般不用手动加）。");
         }
     }
 
@@ -530,21 +530,40 @@ public final class MainActivity extends BaseActivity {
                     @Override
                     public void done(boolean ok, String summary) {
                         UiLog.log(summary);
-                        boolean scoped = summary.contains("框架已批准")
-                                || summary.contains("作用域已包含");
-                        boolean on = summary.contains("已启用 ✓");
-                        if (scoped && on) {
-                            toast("✅ 作用域已授权，重启桌面…");
+                        if (summary.contains("已向 LSPosed 发出")) {
+                            // 官方申请 = 通知栏里点「允许」，批准时会顺带打开模块开关
+                            toast("已发出申请：去通知栏点 lsposed 那条「允许」");
+                            new AlertDialog.Builder(MainActivity.this)
+                                    .setTitle("去通知栏点「允许」")
+                                    .setMessage("LSPosed 的官方申请方式是**发一条通知**，不是弹应用内对话框。\n\n"
+                                            + "下拉通知栏 → 找到 lsposed 的「作用域申请」→ 点「允许」。\n"
+                                            + "批准时框架会把作用域加上，并且**把模块开关一起打开**"
+                                            + "（LSPosed 的 setModuleScope 里就是先 enableModule）。\n\n"
+                                            + "点完回到本页会自动复核。\n\n"
+                                            + "────\n" + summary)
+                                    .setPositiveButton("去通知栏", null)
+                                    .setNeutralButton("用 root 备用方案", new DialogInterface.OnClickListener() {
+                                        @Override
+                                        public void onClick(DialogInterface d, int w) {
+                                            grantScopeViaRoot();
+                                        }
+                                    })
+                                    .show();
+                        } else if (summary.contains("已启用 ✓")) {
+                            toast("✅ 作用域与开关都就绪，重启桌面…");
                             restartaAndRecheck();
-                        } else if (scoped) {
-                            toast("作用域已授权，但模块开关没开 —— 去 LSPosed 拨一下开关");
-                            showEnableHint();
                         } else {
                             toast("没能自动完成，看弹窗说明");
                             new AlertDialog.Builder(MainActivity.this)
                                     .setTitle("申请结果")
                                     .setMessage(summary)
                                     .setPositiveButton("知道了", null)
+                                    .setNeutralButton("用 root 备用方案", new DialogInterface.OnClickListener() {
+                                        @Override
+                                        public void onClick(DialogInterface d, int w) {
+                                            grantScopeViaRoot();
+                                        }
+                                    })
                                     .show();
                         }
                     }
@@ -581,7 +600,8 @@ public final class MainActivity extends BaseActivity {
     void grantScopeViaRoot() {
         new AlertDialog.Builder(this)
                 .setTitle("备用方案：直接改 LSPosed 配置库")
-                .setMessage("会用 root 把「启用 + 作用域」直接写进 modules_config.db：\n"
+                .setMessage("会用 root 把「启用 + 作用域」直接写进 modules_config.db"
+                        + "（写的是 LSPosed 自己的字段：modules.enabled=1 + scope 行）：\n"
                         + "· 写之前自动备份两份（配置目录 + Download）；\n"
                         + "· 写完立刻回读校验；\n"
                         + "· 表结构认不出来就直接放弃，不硬写。\n\n"
@@ -914,7 +934,7 @@ public final class MainActivity extends BaseActivity {
                 String inj;
                 String hb;
                 try {
-                    en = ScopeManager.enabledState();
+                    en = ScopeManager.enabledState(target);
                 } catch (Throwable t) {
                     en = "未知（" + t.getClass().getSimpleName() + "）";
                 }
@@ -966,9 +986,10 @@ public final class MainActivity extends BaseActivity {
                             setGateStatus(mGateLsposedStatus, mGateLsposedDetail,
                                     "✗ 未激活",
                                     "桌面进程里确实没有本模块。按顺序来：\n"
-                                            + "①「申请作用域（官方）」；\n"
-                                            + "②「去 LSPosed 启用模块」把开关拨开（勾「" + target + "」）；\n"
-                                            + "③「重启桌面进程」。\n" + facts);
+                                            + "①「申请作用域（官方）」→ 去**通知栏**点 lsposed 那条「允许」"
+                                            + "（批准会顺带把模块开关打开）；\n"
+                                            + "② 没看到通知就用第三行「备用：root 改库」；\n"
+                                            + "③ 重启手机（不是重启桌面）让框架重新读配置。\n" + facts);
                             UiLog.log("✗ 未激活\n" + facts);
                             showGateFix();
                         }

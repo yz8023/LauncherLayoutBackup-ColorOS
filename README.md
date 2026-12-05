@@ -480,3 +480,18 @@ adb pull /data/app/.../base.apk ./SystemLauncher.apk
 - **备用方案修好**：写库前 `SIGSTOP` 暂停守护进程（否则它把 enabled=0 覆盖回去，
   表现就是「只勾了作用域」），写完回读真实 `enabled` 值，成功后弹「重启后生效」+ 立即重启。
 - 检查页/诊断新增四条硬证据：模块开关(库)、注入(服务)、心跳文件、守护日志(LLB)。
+
+## 6.17 v1.5.4：官方申请「每次都发」（批准会顺带开模块开关）、改库按真实表结构
+
+见 **[docs/作用域与适配包.md](docs/作用域与适配包.md)** 第 10 节。
+
+- **官方申请**：LSPosed 的 `requestScope` 是**发通知**（允许/拒绝/不再询问），不是应用内弹窗；
+  用户点「允许」后框架走 `setModuleScope()`，它的第一行就是 `enableModule()` ——
+  **批准会同时把模块开关打开**。所以现在不再「作用域已有就跳过」，**每次都发**，
+  并明确提示去通知栏点「允许」。
+- **改库**：LSPosed 2.x 的开关是 `modules.enabled`（不存在 `modules_state` 表），
+  `scope` 的关联列是数字 `mid`（不是包名）。现在先取 mid、再 `modules.enabled=1`、
+  再按 mid 补 scope 行，并清掉 `scope_request_blocked`（「不再询问」标记）。
+- **「attempt to write a readonly database」**：工作目录 `chmod 777` + 让 App 自己复制一份
+  属主副本（SQLite 要在同目录建 journal，目录不可写就报只读库）。
+- 检查页/诊断现在直接报 `modules.enabled` 的数值、mid 和作用域行数，不再靠猜。

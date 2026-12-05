@@ -148,7 +148,19 @@ final class ScopeManager {
         }, "llb-scope").start();
     }
 
-    /** 官方路径：只用 Service API 申请作用域，不碰任何文件。 */
+    /**
+     * 官方路径：只走 Service API（和 BlockShot 一模一样）。
+     *
+     * <p>看过 LSPosed 自己的实现（daemon 里的 {@code LSPModuleService.requestScope}）就明白了：
+     * 申请**不是弹应用内对话框**，而是往通知栏发一条通知（允许 / 拒绝 / 不再询问）；
+     * 用户点「允许」后框架调用 {@code ConfigManager.setModuleScope()}，而这个方法第一行就是
+     * <b>{@code enableModule(packageName)}</b> —— 也就是说
+     * <b>批准作用域申请会把模块开关一起打开</b>。
+     *
+     * <p>所以我们以前「{@code getScope()} 里已经有桌面就直接返回」是错的：
+     * 那样等于把唯一能打开模块开关的官方动作跳过了。现在**每次都发**，
+     * 只要作用域/开关还没到位，就靠这次通知把两者一起拿下来。
+     */
     private static String officialGrant(Context c, String target) {
         ensure();
         StringBuilder sb = new StringBuilder();
@@ -158,7 +170,7 @@ final class ScopeManager {
             sb.append("框架服务未连接：\n")
                     .append("· 旧版 LSPosed 没有 Service API；\n")
                     .append("· 或模块还没在管理器里启用（启用后重新打开 App 才会连上）。\n")
-                    .append("可改用备用方案：设置 →「备用：root 直接改配置库」。");
+                    .append("可改用备用方案：设置 →「备用：root 改配置库」。");
             return sb.toString();
         }
 
@@ -167,17 +179,30 @@ final class ScopeManager {
             has = containsIgnoreCase(s.getScope(), target);
         } catch (Throwable ignored) {
         }
-        if (has) {
-            sb.append("作用域已包含「").append(target).append("」（框架确认）。\n");
-        } else {
-            try {
-                String r = requestViaService(s, target);
-                sb.append(r == null ? "框架没有批准（弹窗被拒绝或超时）。\n" : r + "\n");
-            } catch (Throwable t) {
-                sb.append("申请异常：").append(t.getClass().getSimpleName()).append('\n');
-            }
+
+        String fired;
+        try {
+            fired = fireScopeRequest(s, target);
+            UiLog.log("▶ 官方作用域申请：" + fired);
+        } catch (Throwable t) {
+            fired = "发送失败：" + t.getClass().getSimpleName();
+            UiLog.log("✗ 官方作用域申请异常：" + t);
         }
-        sb.append("启用状态：").append(enabledState()).append('\n');
+
+        if (fired.startsWith("已向 LSPosed")) {
+            sb.append(fired).append("\n\n")
+                    .append("现在去**通知栏**点 lsposed 那条「作用域申请」的「允许」——\n")
+                    .append("· 批准时框架会把作用域加上，并把**模块开关一起打开**（官方实现就是这样）；\n")
+                    .append("· 点「不再询问」的话，以后申请会被直接拒绝，只能走备用方案；\n")
+                    .append("· 点完回到本页会自动复核。\n\n");
+            if (has) {
+                sb.append("（当前作用域里已经有「").append(target)
+                        .append("」，这次申请主要是为了把模块开关打开。）\n");
+            }
+        } else {
+            sb.append(fired).append("\n");
+        }
+        sb.append("模块开关：").append(enabledState(target)).append('\n');
         sb.append("桌面进程：").append(injected(target));
         return sb.toString().trim();
     }
@@ -209,8 +234,13 @@ final class ScopeManager {
         return r.replace('\n', ' ');
     }
 
-    /** 只读：从配置库副本判断「本模块有没有被启用」。 */
-    static String enabledState() {
+    /**
+     * 只读：从配置库副本读出本模块的真实状态。
+     *
+     * <p>LSPosed 2.x 的开关就是 {@code modules.enabled}，作用域行靠 {@code mid} 关联。
+     * 直接把三个数字（enabled / mid / 作用域行数）报出来，界面不用再猜。
+     */
+    static String enabledState(String target) {
         if (!Diag.suAvailable()) {
             return "未知（无 root，读不到配置库）";
         }
@@ -223,8 +253,48 @@ final class ScopeManager {
         SQLiteDatabase db = null;
         try {
             db = SQLiteDatabase.openDatabase(path, null, SQLiteDatabase.OPEN_READONLY);
-            return isEnabled(db) ? "已启用 ✓"
-                    : "未启用 ✗（API 开不了，需在 LSPosed 管理器拨开关，或用备用方案）";
+            List<String> mcols = columns(db, "modules");
+            String pkgCol = pick(mcols, "module_pkg_name", "module", "package_name", "pkg");
+            String enCol = pick(mcols, "enabled", "enable");
+            String midCol = mcols.contains("mid") ? "mid" : null;
+            if (pkgCol == null || enCol == null) {
+                return (isEnabled(db) ? "已启用 ✓" : "未启用 ✗") + "（表结构："
+                        + (mcols == null ? "?" : mcols.toString()) + "）";
+            }
+            Cursor cu = null;
+            int enabled = -1;
+            long mid = -1;
+            try {
+                cu = db.rawQuery("SELECT " + enCol + (midCol != null ? "," + midCol : "")
+                                + " FROM modules WHERE " + pkgCol + "=?",
+                        new String[]{Const.MODULE_PKG});
+                if (cu.moveToFirst()) {
+                    enabled = cu.getInt(0);
+                    mid = midCol != null ? cu.getLong(1) : -1;
+                }
+            } finally {
+                if (cu != null) {
+                    cu.close();
+                }
+            }
+            if (enabled < 0) {
+                return "未注册（modules 表里没有本模块）";
+            }
+            int scopeRows = -1;
+            if (mid > 0 && tables(db).contains("scope")) {
+                List<String> scols = columns(db, "scope");
+                String key = scols.contains("mid") ? "mid" : pick(scols, "module_pkg_name");
+                String pkgc = pick(scols, "app_pkg_name", "package_name", "pkg");
+                if (key != null && pkgc != null) {
+                    scopeRows = count(db, "SELECT COUNT(*) FROM scope WHERE " + key
+                                    + "=? AND " + pkgc + "=?",
+                            new String[]{String.valueOf(mid), target});
+                }
+            }
+            String tail = "（mid=" + mid + (scopeRows >= 0 ? "，作用域行=" + scopeRows : "") + "）";
+            return enabled == 1
+                    ? "已启用 ✓ enabled=1" + tail
+                    : "未启用 ✗ enabled=0" + tail + " —— 通知栏批准或备用方案都能开";
         } catch (Throwable t) {
             return "未知（" + t.getClass().getSimpleName() + "）";
         } finally {
@@ -363,37 +433,29 @@ final class ScopeManager {
     }
 
     /** 走框架服务申请，成功后返回说明；失败返回 null。 */
-    private static String requestViaService(final XposedService s, final String target) throws Exception {
-        final CountDownLatch latch = new CountDownLatch(1);
-        final List<String> approved = new ArrayList<>();
-        final String[] fail = new String[1];
-        List<String> ask = new ArrayList<>();
+    /**
+     * 发一次作用域申请，立刻返回（不等结果）。
+     *
+     * <p>LSPosed 收到后做两件事：先立刻回调 {@code onScopeRequestPrompted}（我们的接口里没有
+     * 这个方法，所以只看后两个），再往通知栏发一条通知；用户点「允许」才回调
+     * {@code onScopeRequestApproved}。等它就意味着界面要卡到用户去点通知，不能等。
+     */
+    private static String fireScopeRequest(final XposedService s, final String target) {
+        final List<String> ask = new ArrayList<>();
         ask.add(target);
         s.requestScope(ask, new XposedService.OnScopeEventListener() {
             @Override
-            public void onScopeRequestApproved(List<String> result) {
-                if (result != null) {
-                    approved.addAll(result);
-                }
-                latch.countDown();
+            public void onScopeRequestApproved(final List<String> approved) {
+                UiLog.log("✅ 框架已批准作用域：" + approved + "（模块开关应已同时打开）");
             }
 
             @Override
-            public void onScopeRequestFailed(String message) {
-                fail[0] = message == null ? "框架拒绝" : message;
-                latch.countDown();
+            public void onScopeRequestFailed(final String message) {
+                UiLog.log("✗ 作用域申请未被批准：" + message
+                        + "（可能点了「不再询问」，用设置里的备用 root 方案）");
             }
         });
-        boolean done = latch.await(25, TimeUnit.SECONDS);
-        if (!done) {
-            return null;
-        }
-        if (fail[0] != null) {
-            UiLog.log("框架拒绝作用域申请：" + fail[0]);
-            return null;
-        }
-        UiLog.log("✅ 框架已批准作用域：" + approved);
-        return "✅ 框架已批准「" + target + "」的作用域。\n请点「重启桌面进程」让它生效，再「重新检测全部」。";
+        return "已向 LSPosed 发出作用域申请（通知栏里确认）";
     }
 
     private static boolean containsIgnoreCase(List<String> list, String v) {
@@ -427,7 +489,9 @@ final class ScopeManager {
         String work = c.getFilesDir().getAbsolutePath() + "/lspd";
         String name = "work.db";
         try {
-            Diag.su("rm -rf '" + work + "' && mkdir -p '" + work + "'");
+            // 目录必须对本 App 可写：SQLite 写库时要在同目录建 -journal / -wal，
+            // 目录不可写就会抛 SQLiteReadOnlyDatabaseException（"attempt to write a readonly database"）。
+            Diag.su("rm -rf '" + work + "' && mkdir -p '" + work + "' && chmod 777 '" + work + "'");
             // 连 -wal / -shm 一起拷（有 WAL 时只拷主库会丢最新内容）
             String cp = Diag.su("cd '" + work + "' && cp -f '" + LSPD_DB + "' " + name
                     + " ; [ -f '" + LSPD_DB + "-wal' ] && cp -f '" + LSPD_DB + "-wal' " + name + "-wal ; "
@@ -437,6 +501,21 @@ final class ScopeManager {
                 return sb + "❌ 拷贝配置库失败：" + cp;
             }
             sb.append("已拷到私有目录：").append(cp.replace('\n', ' ')).append('\n');
+
+            // root 拷过来的文件属主是 root、且可能带着 WAL/journal 遗留；
+            // 这里让 App 自己再复制一份（属主变成 App），彻底避开「只读库」这种坑。
+            File raw = new File(work, name);
+            File own = new File(work, name + ".own");
+            if (copyViaJava(raw, own)) {
+                File dst = new File(work, name);
+                if (dst.delete() && own.renameTo(dst)) {
+                    sb.append("已转为 App 属主副本（可写）\n");
+                } else {
+                    sb.append("⚠️ 转属主副本失败，继续尝试直接写\n");
+                }
+            }
+            Diag.su("rm -f '" + work + "/" + name + "-journal' '" + work + "/" + name
+                    + "-wal' '" + work + "/" + name + "-shm'");
 
             String owner = Diag.su("stat -c '%U:%G %a' '" + LSPD_DB + "' 2>/dev/null").trim();
             sb.append("原属主/权限：").append(owner.isEmpty() ? "?" : owner).append('\n');
@@ -526,14 +605,33 @@ final class ScopeManager {
      * 谁有「模块名列 + enabled 列」就当启用表用。1.4.0 就是因为写死了
      * {@code modules.enabled} 才导致「作用域写了但模块仍是关闭状态」。
      */
+    /**
+     * 按 LSPosed 真实表结构写库。
+     *
+     * <p>LSPosed 2.x 的建表语句（官方 ConfigManager 里就这么写的）：
+     * <pre>
+     * modules(mid INTEGER PRIMARY KEY AUTOINCREMENT,
+     *         module_pkg_name TEXT NOT NULL UNIQUE,
+     *         apk_path TEXT NOT NULL,
+     *         enabled BOOLEAN DEFAULT 0)
+     * scope(mid INTEGER, app_pkg_name TEXT, user_id INTEGER,
+     *       PRIMARY KEY(mid, app_pkg_name, user_id),
+     *       FOREIGN KEY(mid) REFERENCES modules(mid))
+     * </pre>
+     *
+     * <p>所以真正的「模块开关」是 <b>modules.enabled</b>，作用域行的链接列是
+     * <b>数字 mid</b>，不是包名。以前这里往 scope.mid 塞包名字符串、又去找一个并不存在的
+     * modules_state 表 —— 表现就是「作用域勾上了、开关没打开」。
+     * 现在：先拿本模块的 mid，再 modules.enabled=1，再按 mid 补 scope 行。
+     */
     private static String modify(Context c, File dbFile, String target) {
         SQLiteDatabase db = null;
         try {
             db = SQLiteDatabase.openDatabase(dbFile.getAbsolutePath(), null,
                     SQLiteDatabase.OPEN_READWRITE);
-            final String mid = Const.MODULE_PKG;
+            final String pkg = Const.MODULE_PKG;
             final String apk = c.getApplicationInfo().sourceDir;
-            final int uid = android.os.Process.myUid() / 100000;
+            final int userId = android.os.Process.myUid() / 100000;
 
             List<String> tables = tables(db);
             StringBuilder sb = new StringBuilder();
@@ -542,117 +640,115 @@ final class ScopeManager {
                 return "❌ 这不是 LSPosed 配置库（没有 modules 表），已放弃写入";
             }
 
-            // ---------- 1) modules：确保有本模块这一行，并刷新 apk_path ----------
+            // ---------- 1) modules：注册/刷新本模块 ----------
             List<String> mcols = columns(db, "modules");
-            String key = pick(mcols, "module_pkg_name", "mid", "module", "package_name", "pkg");
-            if (key == null) {
+            String pkgCol = pick(mcols, "module_pkg_name", "module", "package_name", "pkg");
+            String apkCol = pick(mcols, "apk_path", "path", "apk");
+            if (pkgCol == null) {
                 return "❌ modules 表里找不到模块名列（" + mcols + "），已放弃写入";
             }
-            boolean hadRow = rowCount(db, "modules", key, mid) > 0;
+            long mid = moduleId(db, pkgCol, "mid", pkg);
             android.content.ContentValues mcv = new android.content.ContentValues();
-            mcv.put(key, mid);
-            String apkCol = pick(mcols, "apk_path", "path", "apk");
+            mcv.put(pkgCol, pkg);
             if (apkCol != null) {
                 mcv.put(apkCol, apk);
             }
-            if (hadRow) {
-                db.update("modules", mcv, key + "=?", new String[]{mid});
-                sb.append("modules：已有记录，已刷新 apk_path\n");
+            if (mid > 0) {
+                db.update("modules", mcv, pkgCol + "=?", new String[]{pkg});
+                sb.append("modules：已有记录 mid=").append(mid).append("，已刷新 apk_path\n");
             } else {
-                db.insertWithOnConflict("modules", null, mcv, SQLiteDatabase.CONFLICT_IGNORE);
-                sb.append("modules：已注册本模块\n");
+                long id = db.insertWithOnConflict("modules", null, mcv, SQLiteDatabase.CONFLICT_IGNORE);
+                mid = id > 0 ? id : moduleId(db, pkgCol, "mid", pkg);
+                sb.append("modules：已注册本模块 mid=").append(mid).append('\n');
             }
 
-            // ---------- 2) 启用表：modules_state（新）或 modules.enabled（旧） ----------
-            boolean enabledDone = false;
+            // ---------- 2) 开关：modules.enabled（官方就是这么存的） ----------
+            boolean enabledAny = false;
+            if (pick(mcols, "enabled", "enable") != null) {
+                android.content.ContentValues ev = new android.content.ContentValues();
+                ev.put(pick(mcols, "enabled", "enable"), 1);
+                int n = db.update("modules", ev, pkgCol + "=?", new String[]{pkg});
+                enabledAny = n > 0;
+                sb.append("modules.enabled=1（影响 ").append(n).append(" 行）\n");
+            }
+            // 少数分支版本另有按用户存的启用表，一起置 1
             for (String t : tables) {
                 if ("modules".equals(t)) {
                     continue;
                 }
                 List<String> cols = columns(db, t);
-                String k = pick(cols, "module_pkg_name", "mid", "module", "package_name");
+                String k = pick(cols, "module_pkg_name", "module", "package_name");
                 String en = pick(cols, "enabled", "enable");
                 if (k == null || en == null) {
                     continue;
                 }
-                String userCol = pick(cols, "user_id", "user", "userId");
+                android.content.ContentValues ev = new android.content.ContentValues();
+                ev.put(en, 1);
                 String blockCol = pick(cols, "scope_request_blocked");
-                // 表里已有哪几个 user_id？逐个都设成启用（多用户 / 分身）
-                List<Integer> users = new ArrayList<>();
-                if (userCol != null) {
-                    users.addAll(userIds(db, t, k, mid, userCol));
-                    if (!users.contains(uid)) {
-                        users.add(uid);
-                    }
-                } else {
-                    users.add(-1);
+                if (blockCol != null) {
+                    ev.put(blockCol, 0);
                 }
-                for (int u : users) {
-                    android.content.ContentValues ev = new android.content.ContentValues();
-                    ev.put(k, mid);
-                    ev.put(en, 1);
-                    if (userCol != null && u >= 0) {
-                        ev.put(userCol, u);
-                    }
-                    if (blockCol != null) {
-                        ev.put(blockCol, 0);
-                    }
-                    boolean has = userCol == null
-                            ? rowCount(db, t, k, mid) > 0
-                            : rowCountUser(db, t, k, mid, userCol, u) > 0;
-                    if (has) {
-                        String where = k + "=?";
-                        List<String> args = new ArrayList<>();
-                        args.add(mid);
-                        if (userCol != null && u >= 0) {
-                            where += " AND " + userCol + "=?";
-                            args.add(String.valueOf(u));
-                        }
-                        db.update(t, ev, where, args.toArray(new String[0]));
-                    } else {
-                        db.insertWithOnConflict(t, null, ev, SQLiteDatabase.CONFLICT_REPLACE);
-                    }
-                    sb.append(t).append("：已启用（").append(en).append("=1")
-                            .append(userCol == null ? "" : " · user " + u).append("）\n");
+                int n = db.update(t, ev, k + "=?", new String[]{pkg});
+                if (n > 0) {
+                    enabledAny = true;
+                    sb.append(t).append(".").append(en).append("=1（影响 ").append(n).append(" 行）\n");
                 }
-                enabledDone = true;
             }
-            if (!enabledDone) {
-                String en = pick(mcols, "enabled");
-                if (en != null) {
-                    android.content.ContentValues ev = new android.content.ContentValues();
-                    ev.put(en, 1);
-                    db.update("modules", ev, key + "=?", new String[]{mid});
-                    sb.append("modules：已启用（").append(en).append("=1）\n");
-                } else {
-                    sb.append("⚠️ 没找到任何启用列（表里既没有 modules_state 也没有 enabled）\n");
+            // 顺手清掉「不再询问」标记，否则框架会直接拒绝作用域申请
+            for (String t : tables) {
+                List<String> cols = columns(db, t);
+                String blockCol = pick(cols, "scope_request_blocked");
+                String k = pick(cols, "module_pkg_name", "module", "package_name");
+                if (blockCol != null && k != null) {
+                    android.content.ContentValues bv = new android.content.ContentValues();
+                    bv.put(blockCol, 0);
+                    int n = db.update(t, bv, k + "=?", new String[]{pkg});
+                    if (n > 0) {
+                        sb.append(t).append(".scope_request_blocked=0（清掉「不再询问」）\n");
+                    }
                 }
+            }
+            if (!enabledAny) {
+                sb.append("⚠️ 没有可写的启用列（表结构：").append(mcols).append("）\n");
             }
 
-            // ---------- 3) scope：插入桌面包 ----------
+            // ---------- 3) scope：按 mid（或包名）补桌面行 ----------
             List<String> scols = columns(db, "scope");
-            String sMid = pick(scols, "module_pkg_name", "mid", "module", "module_pkg");
+            String sKey = pick(scols, "module_pkg_name", "mid", "module", "module_pkg");
             String sPkg = pick(scols, "app_pkg_name", "package_name", "pkg_name", "pkg", "app_pkg");
-            if (sMid == null || sPkg == null) {
+            String sUser = pick(scols, "user_id", "user", "userId");
+            if (sKey == null || sPkg == null) {
                 return sb + "❌ scope 表结构不认识（列：" + scols + "），已放弃写入";
             }
-            if (hasScopeRow(db, sMid, sPkg, mid, target)) {
+            boolean keyIsMid = "mid".equalsIgnoreCase(sKey);
+            long keyVal = keyIsMid ? mid : 0;
+            if (keyIsMid && mid <= 0) {
+                return sb + "❌ 拿不到本模块的 mid，拒绝写 scope（否则会写坏外键）";
+            }
+            boolean dup = count(db, "SELECT COUNT(*) FROM scope WHERE "
+                    + (keyIsMid ? "mid=?" : sKey + "=?")
+                    + " AND " + sPkg + "=? AND " + (sUser == null ? "1=1" : sUser + "=?"),
+                    keyIsMid
+                            ? (sUser == null ? new String[]{String.valueOf(keyVal), target}
+                            : new String[]{String.valueOf(keyVal), target, String.valueOf(userId)})
+                            : (sUser == null ? new String[]{pkg, target}
+                            : new String[]{pkg, target, String.valueOf(userId)})) > 0;
+            if (dup) {
                 sb.append("scope：已有 「").append(target).append("」\n");
             } else {
                 android.content.ContentValues scv = new android.content.ContentValues();
-                for (String col : scols) {
-                    if (col.equals(sMid)) {
-                        scv.put(col, mid);
-                    } else if (col.equals(sPkg)) {
-                        scv.put(col, target);
-                    } else if (col.toLowerCase(Locale.US).contains("user")) {
-                        scv.put(col, uid);
-                    } else {
-                        scv.putNull(col);
-                    }
+                if (keyIsMid) {
+                    scv.put(sKey, keyVal);
+                } else {
+                    scv.put(sKey, pkg);
+                }
+                scv.put(sPkg, target);
+                if (sUser != null) {
+                    scv.put(sUser, userId);
                 }
                 db.insertWithOnConflict("scope", null, scv, SQLiteDatabase.CONFLICT_IGNORE);
-                sb.append("scope：已写入 「").append(target).append("」\n");
+                sb.append("scope：已写入 「").append(target).append("」（").append(sKey)
+                        .append("=").append(keyIsMid ? String.valueOf(keyVal) : pkg).append("）\n");
             }
             return sb.toString();
         } catch (Throwable t) {
@@ -665,6 +761,28 @@ final class ScopeManager {
                 }
             }
         }
+    }
+
+    /** 取本模块在 modules 表里的数字主键（mid）；没有就返回 -1。 */
+    private static long moduleId(SQLiteDatabase db, String pkgCol, String midCol, String pkg) {
+        Cursor cu = null;
+        try {
+            boolean hasMid = columns(db, "modules").contains(midCol);
+            if (!hasMid) {
+                return -1;
+            }
+            cu = db.rawQuery("SELECT " + midCol + " FROM modules WHERE " + pkgCol + "=?",
+                    new String[]{pkg});
+            if (cu.moveToFirst()) {
+                return cu.getLong(0);
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (cu != null) {
+                cu.close();
+            }
+        }
+        return -1;
     }
 
     private static int rowCount(SQLiteDatabase db, String table, String keyCol, String mid) {
