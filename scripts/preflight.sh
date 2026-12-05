@@ -51,7 +51,7 @@ need "写前备份"                  src/com/su/launcherlayout/ScopeManager.java
 need "Application 注册服务"      src/com/su/launcherlayout/LlbApp.java "ScopeManager.ensure"
 need "Manifest 声明 Application" AndroidManifest.xml "com.su.launcherlayout.LlbApp"
 need "Manifest 声明 XposedProvider" AndroidManifest.xml "com.su.launcherlayout.XposedService"
-need "检查页常驻一键申请作用域"    src/com/su/launcherlayout/MainActivity.java "一键申请作用域"
+need "检查页申请作用域(官方)"      src/com/su/launcherlayout/MainActivity.java "申请作用域（官方）"
 need "检查页常驻重启桌面进程"      src/com/su/launcherlayout/MainActivity.java "重启桌面进程"
 need "首页一键获取适配信息"        src/com/su/launcherlayout/PageHome.java "一键获取适配信息"
 need "适配信息打包 zip"           src/com/su/launcherlayout/AdaptExport.java "llb_adapt_"
@@ -70,7 +70,6 @@ need "诊断结论(是否启用)"         src/com/su/launcherlayout/Diag.java "�
 need "守护进程日志进诊断"          src/com/su/launcherlayout/Diag.java "lspd/log"
 
 echo "== v1.5.1：作用域≠已启用 / 导出改 SAF =="
-need "启用不因已有作用域而跳过"  src/com/su/launcherlayout/ScopeManager.java "作用域 ≠ 已启用"
 need "回包实测"                  src/com/su/launcherlayout/ScopeManager.java "无回包"
 need "注入状态走框架服务"         src/com/su/launcherlayout/ScopeManager.java "getRunningTargets"
 need "保存到文件(SAF)"            src/com/su/launcherlayout/MainActivity.java "ACTION_OPEN_DOCUMENT_TREE"
@@ -80,6 +79,20 @@ need "诊断含回包"                src/com/su/launcherlayout/Diag.java "桌�
 if grep -q 'mkdir -p /storage/emulated/0/Download && cp -f .\+ zip' src/com/su/launcherlayout/AdaptExport.java 2>/dev/null; then
   echo "  ✗ 适配包又自动写 Download 了（用户要求只放内部，由他选位置）"; fail=1
 fi
+
+echo "== v1.5.2：官方优先 + 备用 root 修好 + 不再误报未激活 =="
+need "官方申请是主路径"            src/com/su/launcherlayout/ScopeManager.java "MODE_OFFICIAL"
+need "备用 root 独立入口"          src/com/su/launcherlayout/ScopeManager.java "MODE_ROOT"
+need "官方走 requestScope"         src/com/su/launcherlayout/ScopeManager.java "requestViaService"
+need "开关状态只读不改库"          src/com/su/launcherlayout/ScopeManager.java "enabledState()"
+need "备用写库回读校验"            src/com/su/launcherlayout/ScopeManager.java "grantViaRoot"
+need "心跳文件(证明已注入)"        src/com/su/launcherlayout/Bridge.java "llb_bridge_ready"
+need "读心跳"                      src/com/su/launcherlayout/ScopeManager.java "heartbeatFile"
+need "广播不回包时二次判定"        src/com/su/launcherlayout/MainActivity.java "diagnoseInactive"
+need "判定为已激活(不回包)"        src/com/su/launcherlayout/MainActivity.java "已激活（广播不回包）"
+need "回前台自动复核"              src/com/su/launcherlayout/MainActivity.java "protected void onResume()"
+need "启用引导去管理器"            src/com/su/launcherlayout/MainActivity.java "还差一步：启用模块"
+need "设置页备用 root 入口"        src/com/su/launcherlayout/PageSettings.java "备用：root 直接改 LSPosed 配置库"
 
 echo "== 恶意回退检查（不该再出现的旧代码）=="
 for f in PageHome PageExtract PageBackup PageSettings; do

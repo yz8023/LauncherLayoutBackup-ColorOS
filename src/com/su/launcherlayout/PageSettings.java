@@ -163,12 +163,18 @@ final class PageSettings extends Page {
             }
         }), UiKit.weight(host, 1f, 5, 0));
         restartIn.addView(rBtns, UiKit.full(host, 12, 0));
-        restartIn.addView(UiKit.tonal(host, "一键申请作用域（自动 + root 兜底）", new View.OnClickListener() {
+        restartIn.addView(UiKit.tonal(host, "申请作用域（官方 Service API）", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 host.grantScopeFix();
             }
         }), UiKit.full(host, 8, 0));
+        restartIn.addView(UiKit.subtle(host, "备用：root 直接改 LSPosed 配置库", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                host.grantScopeViaRoot();
+            }
+        }), UiKit.full(host, 6, 0));
         restartIn.addView(UiKit.subtle(host, "打开 LSPosed 管理器手动勾选", new View.OnClickListener() {
             @Override
             public void onClick(View v) {

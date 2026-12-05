@@ -58,6 +58,9 @@ public final class MainActivity extends BaseActivity {
     private boolean mGateDirOk;
     private boolean mGateRootChecking;
     private boolean mGateLsposedChecking = true;
+    /** 「广播没回包」时正在进行二次判定（查注入/心跳），避免重复开线程。 */
+    private boolean mGateDiagnosing;
+    private long mGateLastCheckAt;
 
     // ------------------------------------------------------------------ 门禁记忆
     // 通过一次就记下来，之后启动直接进主界面（后台静默复核），不再每次都拦一遍。
@@ -302,9 +305,8 @@ public final class MainActivity extends BaseActivity {
             mGateLsposedChecking = false;
             mGateLsposedOk = false;
             setGateStatus(mGateLsposedStatus, mGateLsposedDetail,
-                    "✗ 未激活", "桌面进程无响应。请在 LSPosed 里启用本模块，"
-                            + "作用域勾「系统桌面（" + Const.resolveTargetPkg(this) + "）」，然后重启桌面或手机。");
-            showGateFix();
+                    "… 复核中", "桌面进程没回包，正在查「模块到底进没进去」…");
+            diagnoseInactive();
         }
         if (mTab >= 0 && mTab < mPages.length && mPages[mTab] instanceof PageHome) {
             ((PageHome) mPages[mTab]).showOffline();
@@ -398,7 +400,7 @@ public final class MainActivity extends BaseActivity {
         mGateFixRow = UiKit.column(this);
 
         LinearLayout fixRow1 = UiKit.row(this);
-        fixRow1.addView(UiKit.filled(this, "一键申请作用域", new View.OnClickListener() {
+        fixRow1.addView(UiKit.filled(this, "申请作用域（官方）", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 grantScopeFix();
@@ -415,16 +417,16 @@ public final class MainActivity extends BaseActivity {
         mGateFixRow.addView(fixRow1, UiKit.full(this, 6, 0));
 
         LinearLayout fixRow2 = UiKit.row(this);
-        fixRow2.addView(UiKit.subtle(this, "打开 LSPosed 管理器", new View.OnClickListener() {
+        fixRow2.addView(UiKit.subtle(this, "去 LSPosed 启用模块", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 if (!LsposedHelper.openModulePage(MainActivity.this)) {
-                    toast("打不开管理器，请手动打开 LSPosed → 模块 → 桌面布局备份 → 勾「系统桌面」");
+                    toast("打不开管理器，请手动打开 LSPosed → 模块 → 打开本模块开关");
                     return;
                 }
-                UiLog.log("已尝试打开 LSPosed 管理器：模块 → 勾选「系统桌面（"
-                        + Const.resolveTargetPkg(MainActivity.this) + "）」");
-                toast("在 LSPosed 里勾选「系统桌面」后回来点「重新检测全部」");
+                UiLog.log("已打开 LSPosed 管理器：打开本模块开关 → 勾「"
+                        + Const.resolveTargetPkg(MainActivity.this) + "」");
+                toast("打开本模块开关并勾「系统桌面」，回来点「重新检测全部」");
             }
         }), UiKit.weight(this, 1f, 0, 5));
         fixRow2.addView(UiKit.tonal(this, "一键获取适配信息", new View.OnClickListener() {
@@ -436,7 +438,9 @@ public final class MainActivity extends BaseActivity {
         mGateFixRow.addView(fixRow2, UiKit.full(this, 6, 0));
 
         mGateFixRow.addView(UiKit.text(this,
-                "「一键申请作用域」会自动启用模块、勾桌面、重启桌面（改前自动备份 LSPosed 配置）。",
+                "「申请作用域（官方）」走 LSPosed 官方 Service API，弹窗点允许即可；"
+                        + "「启用模块」没有官方接口，得在管理器里拨开关 —— "
+                        + "不想手动可用设置页的「备用：root 改配置库」。",
                 Theme.onSurfaceVariant, 11f), UiKit.full(this, 6, 0));
         box.addView(mGateFixRow, UiKit.full(this, 0, 4));
 
@@ -456,12 +460,32 @@ public final class MainActivity extends BaseActivity {
     /** 第 2 项（LSPosed 作用域）没过时补一句「现在该点哪个」。按钮本身一直显示。 */
     private void showGateFix() {
         if (mGateLsposedDetail != null) {
-            mGateLsposedDetail.setText("桌面进程里没有本模块。点「一键申请作用域」即可"
-                    + "（会自动启用模块 + 勾选「" + Const.resolveTargetPkg(this) + "」+ 重启桌面）。");
+            mGateLsposedDetail.setText("桌面进程里还没有本模块。步骤：①「申请作用域（官方）」；"
+                    + "②「去 LSPosed 启用模块」拨开开关（勾选「" + Const.resolveTargetPkg(this)
+                    + "」）；③「重启桌面进程」。");
         }
     }
 
+    /**
+     * 回到前台自动复核一次 —— 用户去 LSPosed 拨完开关、或重启完桌面回来，
+     * 不用自己找「重新检测全部」。
+     */
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (!isGateShowing()) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (mGateLastCheckAt != 0 && now - mGateLastCheckAt < 1500) {
+            return;
+        }
+        mGateLastCheckAt = now;
+        startGateChecks();
+    }
+
     private void startGateChecks() {
+        mGateLastCheckAt = System.currentTimeMillis();
         mGateRootOk = false;
         mGateLsposedOk = false;
         mGateDirOk = false;
@@ -480,26 +504,109 @@ public final class MainActivity extends BaseActivity {
     }
 
     /**
-     * 一键申请作用域：先框架服务，再 root 直写配置库（写前自动备份）。
+     * 申请作用域 —— **官方优先**。
      *
-     * <p>结果只用一句 toast 交代，详细过程全进日志面板 —— 之前弹一大段说明确实太吵。
+     * <p>官方：Service API 的 {@code requestScope()}，框架弹窗、用户点允许，
+     * 管理器同步可见，不碰任何文件。
+     * <p>备用：root 直改 LSPosed 配置库（见 {@link #grantScopeViaRoot()}）。
      */
     void grantScopeFix() {
         final String target = Const.resolveTargetPkg(this);
-        UiLog.log("▶ 一键申请作用域：" + target);
-        toast("正在启用模块并申请作用域…");
-        ScopeManager.autoGrantAsync(this, target, new ScopeManager.Callback() {
-            @Override
-            public void done(boolean ok, String summary) {
-                UiLog.log(summary);
-                boolean good = summary.contains("已启用 ✓") || summary.contains("框架已批准")
-                        || summary.contains("已经在作用域");
-                toast(good ? "✅ 已启用并授权，正在重启桌面…" : "没能自动完成，详情见下方日志");
-                if (good) {
-                    restartaAndRecheck();
-                }
-            }
-        });
+        UiLog.log("▶ 申请作用域（官方 Service API）：" + target);
+        toast("正在向框架申请作用域…");
+        ScopeManager.requestAsync(this, target, ScopeManager.MODE_OFFICIAL,
+                new ScopeManager.Callback() {
+                    @Override
+                    public void done(boolean ok, String summary) {
+                        UiLog.log(summary);
+                        boolean scoped = summary.contains("框架已批准")
+                                || summary.contains("作用域已包含");
+                        boolean on = summary.contains("已启用 ✓");
+                        if (scoped && on) {
+                            toast("✅ 作用域已授权，重启桌面…");
+                            restartaAndRecheck();
+                        } else if (scoped) {
+                            toast("作用域已授权，但模块开关没开 —— 去 LSPosed 拨一下开关");
+                            showEnableHint();
+                        } else {
+                            toast("没能自动完成，看弹窗说明");
+                            new AlertDialog.Builder(MainActivity.this)
+                                    .setTitle("申请结果")
+                                    .setMessage(summary)
+                                    .setPositiveButton("知道了", null)
+                                    .show();
+                        }
+                    }
+                });
+    }
+
+    /** 模块没启用时的引导（API 没有开启接口，只能去管理器）。 */
+    private void showEnableHint() {
+        new AlertDialog.Builder(this)
+                .setTitle("还差一步：启用模块")
+                .setMessage("作用域已经授权了，但 LSPosed 里这个模块的开关还是关的 —— "
+                        + "API 没有开启它的接口，只能你自己拨一下。\n\n"
+                        + "点「去打开」会直接跳到本模块页面，打开开关后回来点「重新检测全部」。\n\n"
+                        + "不想手动也行：设置 →「备用：root 直接改配置库」。")
+                .setPositiveButton("去打开", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int w) {
+                        if (!LsposedHelper.openModulePage(MainActivity.this)) {
+                            toast("打不开管理器，请手动打开 LSPosed → 模块");
+                        }
+                    }
+                })
+                .setNeutralButton("用 root 备用方案", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int w) {
+                        grantScopeViaRoot();
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    /** 备用方案：root 直接改 LSPosed 配置库（启用 + 作用域），写前自动备份。 */
+    void grantScopeViaRoot() {
+        new AlertDialog.Builder(this)
+                .setTitle("备用方案：直接改 LSPosed 配置库")
+                .setMessage("会用 root 把「启用 + 作用域」直接写进 modules_config.db：\n"
+                        + "· 写之前自动备份两份（配置目录 + Download）；\n"
+                        + "· 写完立刻回读校验；\n"
+                        + "· 表结构认不出来就直接放弃，不硬写。\n\n"
+                        + "个别 LSPosed 版本会用内存里的配置覆盖回去，那种情况还是得在管理器里拨开关。")
+                .setPositiveButton("继续", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int w) {
+                        doRootGrant();
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void doRootGrant() {
+        final String target = Const.resolveTargetPkg(this);
+        UiLog.log("▶ 备用方案：root 直改配置库（启用 + 作用域）");
+        toast("正在写入并校验…");
+        ScopeManager.requestAsync(this, target, ScopeManager.MODE_ROOT,
+                new ScopeManager.Callback() {
+                    @Override
+                    public void done(boolean ok, String summary) {
+                        UiLog.log(summary);
+                        boolean good = summary.contains("已启用 ✓") || summary.contains("enabled=1");
+                        toast(good ? "✅ 已写入，重启桌面…" : "写入结果见日志");
+                        if (good) {
+                            restartaAndRecheck();
+                        } else {
+                            new AlertDialog.Builder(MainActivity.this)
+                                    .setTitle("备用方案结果")
+                                    .setMessage(summary)
+                                    .setPositiveButton("知道了", null)
+                                    .show();
+                        }
+                    }
+                });
     }
 
     /** 重启桌面 + 稍后自动重新检测，省得用户自己找按钮。 */
@@ -729,8 +836,9 @@ public final class MainActivity extends BaseActivity {
             } else {
                 mGateLsposedOk = false;
                 setGateStatus(mGateLsposedStatus, mGateLsposedDetail,
-                        "✗ 未激活", (msg == null ? "桌面进程无响应" : msg));
-                showGateFix();
+                        "… 复核中", (msg == null ? "桌面进程无响应" : msg)
+                                + "；正在查「模块到底进没进去」…");
+                diagnoseInactive();
             }
             updateGateDir();
             maybeHideGate();
@@ -740,6 +848,88 @@ public final class MainActivity extends BaseActivity {
                 maybeHideGate();
             }
         }
+    }
+
+    /**
+     * 广播没回包时的二次判定。
+     *
+     * <p>以前这里直接写「✗ 未激活」—— 但真机上模块其实**已经注入**了，
+     * 只是桌面进程没把广播回给我们（ROM 冻进程 / 限广播），于是永远显示未激活。
+     * 现在改成三路取证：
+     * <ol>
+     *   <li>LSPosed 配置库里本模块的 enabled（只读）；</li>
+     *   <li>框架服务 getRunningTargets() 里有没有桌面进程；</li>
+     *   <li>桌面进程自己写的心跳文件（有 ⇒ 桥已注册）。</li>
+     * </ol>
+     * 只要 2 或 3 成立就判「已激活（广播不回包）」，并给出准确的下一步。
+     */
+    private void diagnoseInactive() {
+        if (mGateDiagnosing) {
+            return;
+        }
+        mGateDiagnosing = true;
+        final String target = Const.resolveTargetPkg(this);
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                String en;
+                String inj;
+                String hb;
+                try {
+                    en = ScopeManager.enabledState();
+                } catch (Throwable t) {
+                    en = "未知（" + t.getClass().getSimpleName() + "）";
+                }
+                try {
+                    inj = ScopeManager.injected(target);
+                } catch (Throwable t) {
+                    inj = "未知（" + t.getClass().getSimpleName() + "）";
+                }
+                try {
+                    hb = ScopeManager.heartbeatFile(target);
+                } catch (Throwable t) {
+                    hb = "未知（" + t.getClass().getSimpleName() + "）";
+                }
+                final String fen = en;
+                final String finj = inj;
+                final String fhb = hb;
+                H.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        mGateDiagnosing = false;
+                        if (!isGateShowing() || mGateLsposedOk) {
+                            return;
+                        }
+                        boolean injected = finj.contains("已注入") || fhb.startsWith("✅");
+                        String facts = "· 模块开关：" + fen + "\n· 注入："
+                                + finj + "\n· 心跳：" + fhb;
+                        if (injected) {
+                            mGateLsposedOk = true;
+                            mGateLsposedChecking = false;
+                            setGateStatus(mGateLsposedStatus, mGateLsposedDetail,
+                                    "✓ 已激活（广播不回包）",
+                                    "模块已在桌面进程里跑起来了，只是桌面进程没回包（常见于"
+                                            + "进程被冻结/限广播）。功能页若显示离线，点「重启桌面进程」再试。\n"
+                                            + facts);
+                            UiLog.log("✅ 二次判定：模块已注入（广播未回包）\n" + facts);
+                            updateGateDir();
+                            maybeHideGate();
+                        } else {
+                            mGateLsposedChecking = false;
+                            mGateLsposedOk = false;
+                            setGateStatus(mGateLsposedStatus, mGateLsposedDetail,
+                                    "✗ 未激活",
+                                    "桌面进程里确实没有本模块。按顺序来：\n"
+                                            + "①「申请作用域（官方）」；\n"
+                                            + "②「去 LSPosed 启用模块」把开关拨开（勾「" + target + "」）；\n"
+                                            + "③「重启桌面进程」。\n" + facts);
+                            UiLog.log("✗ 未激活\n" + facts);
+                            showGateFix();
+                        }
+                    }
+                });
+            }
+        }, "llb-verdict").start();
     }
 
     private void updateGateDir() {

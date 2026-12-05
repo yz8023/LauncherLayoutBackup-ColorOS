@@ -105,22 +105,32 @@ final class ScopeManager {
         }
     }
 
-    // ------------------------------------------------------------------ 一键申请
+    // ------------------------------------------------------------------ 申请
+
+    /** 申请方式。 */
+    static final int MODE_OFFICIAL = 0;   // 官方：Service API 的 requestScope（默认）
+    static final int MODE_ROOT = 1;       // 备用：root 直改 LSPosed 配置库
 
     /**
-     * 一键申请桌面作用域。后台线程执行（内部会阻塞等框架回调）。
+     * 申请作用域（后台线程，内部会阻塞等框架回调）。
      *
-     * @param target 桌面包名
-     * @param cb     主线程回调
+     * <p>按官方文档，作用域的首选申请方式是 Service API 的
+     * {@code XposedService#requestScope(List, OnScopeEventListener)}：框架给用户弹窗，
+     * 用户点允许即完成，管理器里同步可见。
+     *
+     * <p>注意：「启用模块」这一步 <b>API 没有提供</b> —— {@link XposedService} 里只有
+     * scope / runningTargets / hotReload / 远程偏好。启用开关只能由用户在管理器里打开，
+     * 或用备用方案 root 改库。
      */
-    static void autoGrantAsync(final Context c, final String target, final Callback cb) {
+    static void requestAsync(final Context c, final String target, final int mode,
+                             final Callback cb) {
         new Thread(new Runnable() {
             @Override
             public void run() {
                 final String[] res = new String[2];
                 boolean ok;
                 try {
-                    res[0] = grant(c, target);
+                    res[0] = (mode == MODE_ROOT) ? rootGrant(c, target) : officialGrant(c, target);
                     ok = true;
                 } catch (Throwable t) {
                     res[0] = "申请失败：" + t.getClass().getSimpleName()
@@ -138,47 +148,97 @@ final class ScopeManager {
         }, "llb-scope").start();
     }
 
-    /**
-     * 同步执行：**先 root 直写（启用 + 作用域），再让框架服务补申请**。
-     *
-     * <p>关键教训（v1.5.0 的 bug）：以前一看到 {@code getScope()} 里已经有桌面就直接返回
-     * 「无需重复申请」—— 但**作用域 ≠ 已启用**。真机上出现过「作用域有桌面、
-     * modules_state.enabled=0」的状态，于是按钮点了等于没点。
-     * 现在无论作用域在不在，都会把「启用」这一步做完并回读校验。
-     */
-    private static String grant(Context c, String target) {
+    /** 官方路径：只用 Service API 申请作用域，不碰任何文件。 */
+    private static String officialGrant(Context c, String target) {
         ensure();
         StringBuilder sb = new StringBuilder();
         XposedService s = sService;
 
-        boolean scopedBefore = false;
-        if (s != null) {
-            try {
-                scopedBefore = containsIgnoreCase(s.getScope(), target);
-            } catch (Throwable ignored) {
-            }
+        if (s == null) {
+            sb.append("框架服务未连接：\n")
+                    .append("· 旧版 LSPosed 没有 Service API；\n")
+                    .append("· 或模块还没在管理器里启用（启用后重新打开 App 才会连上）。\n")
+                    .append("可改用备用方案：设置 →「备用：root 直接改配置库」。");
+            return sb.toString();
         }
 
-        // ---------- 1) root：启用 + 作用域（总是做） ----------
-        if (Diag.suAvailable()) {
-            sb.append(grantViaRoot(c, target));
+        boolean has = false;
+        try {
+            has = containsIgnoreCase(s.getScope(), target);
+        } catch (Throwable ignored) {
+        }
+        if (has) {
+            sb.append("作用域已包含「").append(target).append("」（框架确认）。\n");
         } else {
-            sb.append("没有 root：只能用框架服务申请作用域\n");
-        }
-
-        // ---------- 2) 框架服务：作用域还缺就再申请一次 ----------
-        if (s != null && !scopedBefore) {
             try {
                 String r = requestViaService(s, target);
-                sb.append(r == null ? "框架服务未批准（管理器可能有弹窗）\n" : r);
+                sb.append(r == null ? "框架没有批准（弹窗被拒绝或超时）。\n" : r + "\n");
             } catch (Throwable t) {
-                sb.append("框架服务申请异常：").append(t.getClass().getSimpleName()).append('\n');
+                sb.append("申请异常：").append(t.getClass().getSimpleName()).append('\n');
             }
         }
-
-        // ---------- 3) 注入状态（LSPosed 会告诉我们哪些进程已经挂上） ----------
-        sb.append("桌面进程：").append(injected(target)).append('\n');
+        sb.append("启用状态：").append(enabledState()).append('\n');
+        sb.append("桌面进程：").append(injected(target));
         return sb.toString().trim();
+    }
+
+    /** 只读：从配置库副本判断「本模块有没有被启用」。 */
+    static String enabledState() {
+        if (!Diag.suAvailable()) {
+            return "未知（无 root，读不到配置库）";
+        }
+        String path = "/data/local/tmp/llb_ro_" + android.os.Process.myPid() + ".db";
+        String r = Diag.su("cp -f '" + LSPD_DB + "' '" + path + "' && chmod 666 '" + path
+                + "' && echo OK");
+        if (!r.contains("OK")) {
+            return "未知（配置库读取失败）";
+        }
+        SQLiteDatabase db = null;
+        try {
+            db = SQLiteDatabase.openDatabase(path, null, SQLiteDatabase.OPEN_READONLY);
+            return isEnabled(db) ? "已启用 ✓"
+                    : "未启用 ✗（API 开不了，需在 LSPosed 管理器拨开关，或用备用方案）";
+        } catch (Throwable t) {
+            return "未知（" + t.getClass().getSimpleName() + "）";
+        } finally {
+            if (db != null) {
+                try {
+                    db.close();
+                } catch (Throwable ignored) {
+                }
+            }
+            Diag.su("rm -f '" + path + "'");
+        }
+    }
+
+    /** 备用路径：root 直改（启用 + 作用域），写完回读校验。 */
+    private static String rootGrant(Context c, String target) {
+        ensure();
+        if (!Diag.suAvailable()) {
+            return "拿不到 root，无法使用备用方案。";
+        }
+        return grantViaRoot(c, target) + "\n桌面进程：" + injected(target);
+    }
+
+    /**
+     * 读桌面进程里的心跳文件（需要 root）。
+     *
+     * <p>{@code Bridge.install()} 每次成功注册广播接收器都会写一行
+     * {@code <桌面 files>/llb_bridge_ready}。它比广播回包可靠得多：文件在、时间新，
+     * 就说明模块真的进了桌面进程 —— 广播被 ROM 拦下来时也能据此判定「已激活」。
+     */
+    static String heartbeatFile(String pkg) {
+        if (!Diag.suAvailable()) {
+            return "未知（无 root）";
+        }
+        String cmd = "for f in /data/user_de/0/" + pkg + "/files/llb_bridge_ready"
+                + " /data/user/0/" + pkg + "/files/llb_bridge_ready; do "
+                + "if [ -f $f ]; then echo -n 'FOUND '; cat $f; echo; fi; done";
+        String r = Diag.su(cmd).trim();
+        if (r.isEmpty()) {
+            return "无（桌面进程里没有心跳 ⇒ 模块没注入过）";
+        }
+        return "✅ 有 · " + r.replace('\n', ' ');
     }
 
     /**

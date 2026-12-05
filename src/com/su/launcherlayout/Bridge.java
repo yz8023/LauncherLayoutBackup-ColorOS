@@ -61,11 +61,40 @@ final class Bridge {
         registerExported(sAppCtx, receiver, filter);
         log(Log.INFO, Const.TAG, "桥已就绪，广播接收器已注册（uid=" + android.os.Process.myUid() + "）");
 
+        // 心跳文件：桥装上了就写一行。
+        // 桌面进程把广播拦下来（某些 ROM 会）时，App 仍能靠这个文件判断
+        // 「模块其实已经注入成功」，不用再傻等回包、误报「未激活」。
+        heartbeat();
+
         // 自动备份排程（定时 + 关机前）
         try {
             Schedule.start(sAppCtx);
         } catch (Throwable t) {
             log(Log.ERROR, Const.TAG, "启动自动备份排程失败", t);
+        }
+    }
+
+    /**
+     * 往「桌面进程自己的私有目录」写一行心跳。
+     *
+     * <p>App 侧用 root 读：{@code /data/user_de/0/<桌面>/files/llb_bridge_ready}。
+     * 有内容 ⇒ 模块注入成功且桥已注册（哪怕广播回不来）；
+     * 没内容 ⇒ 模块真的没进桌面进程。
+     */
+    static void heartbeat() {
+        try {
+            java.io.File f = new java.io.File(sAppCtx.getFilesDir(), "llb_bridge_ready");
+            java.io.FileOutputStream fos = new java.io.FileOutputStream(f, false);
+            String line = new java.text.SimpleDateFormat("MM-dd HH:mm:ss", java.util.Locale.US)
+                    .format(new java.util.Date())
+                    + " pid=" + android.os.Process.myPid()
+                    + " uid=" + android.os.Process.myUid()
+                    + " pkg=" + sAppCtx.getPackageName() + '\n';
+            fos.write(line.getBytes("UTF-8"));
+            fos.flush();
+            fos.close();
+        } catch (Throwable t) {
+            log(Log.WARN, Const.TAG, "写心跳文件失败: " + t);
         }
     }
 
