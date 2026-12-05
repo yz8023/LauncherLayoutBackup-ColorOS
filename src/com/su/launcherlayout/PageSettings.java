@@ -28,6 +28,7 @@ final class PageSettings extends Page {
     private EditText mKeep;
     private Switch swLog;
 
+    private TextView mDbgText;
     private boolean loading;
 
     PageSettings(MainActivity h) {
@@ -184,6 +185,36 @@ final class PageSettings extends Page {
         chkCard.addView(chkIn);
         c.addView(chkCard, UiKit.full(host, 8, 0));
 
+        // ---------- 设备与注入信息（适配新机型全靠这块） ----------
+        c.addView(section("设备与注入信息"));
+        LinearLayout dbgCard = UiKit.card(host);
+        LinearLayout dbgIn = UiKit.column(host);
+        UiKit.pad(host, dbgIn, 16, 14, 14);
+        dbgIn.addView(UiKit.rowSummary(host,
+                "换机型后功能不生效时，先点「复制全部」把这段发回 —— "
+                        + "能看出系统认的桌面是哪个包、模块有没有注入进去。"));
+        mDbgText = UiKit.mono(host, buildDebugInfo(), Theme.onSurfaceVariant, 10.5f);
+        mDbgText.setTextIsSelectable(true);
+        mDbgText.setBackgroundColor(Theme.dark ? 0xFF171B15 : 0xFFF2F6EC);
+        UiKit.pad(host, mDbgText, 12, 10, 10);
+        dbgIn.addView(mDbgText, UiKit.full(host, 10, 0));
+        LinearLayout dbgBtns = UiKit.row(host);
+        dbgBtns.addView(UiKit.filled(host, "刷新", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                mDbgText.setText(buildDebugInfo());
+            }
+        }), UiKit.weight(host, 1f, 0, 5));
+        dbgBtns.addView(UiKit.subtle(host, "复制全部", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                host.copyPath(mDbgText.getText().toString());
+            }
+        }), UiKit.weight(host, 1f, 5, 0));
+        dbgIn.addView(dbgBtns, UiKit.full(host, 10, 0));
+        dbgCard.addView(dbgIn);
+        c.addView(dbgCard, UiKit.full(host, 8, 0));
+
         // ---------- 关于 ----------
         c.addView(section("关于"));
         LinearLayout about = UiKit.card(host);
@@ -191,7 +222,8 @@ final class PageSettings extends Page {
         UiKit.pad(host, aboutIn, 16, 14, 14);
         aboutIn.addView(UiKit.kvBlock(host, "模块", "LSPosed 模块 · libxposed API 102"));
         aboutIn.addView(UiKit.dividerRow(host));
-        aboutIn.addView(UiKit.kvBlock(host, "作用域", "com.android.launcher（ColorOS 系统桌面）"));
+        aboutIn.addView(UiKit.kvBlock(host, "作用域", "系统桌面（自动识别，当前："
+                + Const.resolveTargetPkg(host) + "）"));
         aboutIn.addView(UiKit.dividerRow(host));
         aboutIn.addView(UiKit.kvBlock(host, "运行前提",
                 "手机已 root（KernelSU / Magisk 等）+ 已安装 LSPosed\n"
@@ -211,6 +243,59 @@ final class PageSettings extends Page {
         c.addView(about, UiKit.full(host, 8, 0));
 
         return root;
+    }
+
+    /** 一段能直接发回给作者的设备诊断文本。 */
+    private String buildDebugInfo() {
+        StringBuilder sb = new StringBuilder();
+        sb.append("系统: ").append(android.os.Build.MANUFACTURER).append(' ')
+                .append(android.os.Build.MODEL).append(" / Android ")
+                .append(android.os.Build.VERSION.RELEASE)
+                .append(" (API ").append(android.os.Build.VERSION.SDK_INT).append(")\n");
+        sb.append("ROM: ").append(android.os.Build.DISPLAY).append('\n');
+        sb.append("模块: ").append(Const.MODULE_PKG).append('\n');
+        String tgt = Const.resolveTargetPkg(host);
+        sb.append("识别到的桌面: ").append(tgt)
+                .append(Const.runtimePkg() != null ? "（桌面进程回报）" : "（按系统 HOME 推断）")
+                .append('\n');
+        String[] ls = Const.installedLaunchers(host);
+        sb.append("系统里能当桌面的包: ");
+        if (ls.length == 0) {
+            sb.append("(取不到，可能缺少 QUERY_ALL_PACKAGES)");
+        }
+        for (int i = 0; i < ls.length; i++) {
+            if (i > 0) {
+                sb.append(", ");
+            }
+            sb.append(ls[i]);
+        }
+        sb.append('\n');
+        sb.append("模块注入: ").append(Const.runtimePkg() != null ? "已注入" : "未确认")
+                .append(Const.runtimePkg() != null ? ("（" + Const.runtimePkg() + "）") : "")
+                .append('\n');
+        sb.append("最近 ping: ").append(BaseActivity.sLastPingMs >= 0 ? (BaseActivity.sLastPingMs + " ms") : "无回包/未测").append('\n');
+        sb.append("备份目录: ").append(host.rootPath).append('\n');
+        sb.append("当前网格: ").append(host.currentGrid).append('\n');
+        sb.append("root: ").append(hasSu() ? "可用" : "不可用").append('\n');
+        String ksu = System.getenv("KSU_VER");
+        if (ksu != null) {
+            sb.append("KernelSU: ").append(ksu).append('\n');
+        }
+        return sb.toString();
+    }
+
+    private static boolean hasSu() {
+        for (String su : BaseActivity.suCandidates()) {
+            try {
+                Process p = Runtime.getRuntime().exec(new String[]{su, "-c", "id"});
+                boolean done = p.waitFor(3, java.util.concurrent.TimeUnit.SECONDS);
+                if (done && p.exitValue() == 0 && BaseActivity.readAll(p.getInputStream()).contains("uid=0")) {
+                    return true;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return false;
     }
 
     @Override

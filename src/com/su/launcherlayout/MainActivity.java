@@ -296,7 +296,7 @@ public final class MainActivity extends BaseActivity {
             mGateLsposedOk = false;
             setGateStatus(mGateLsposedStatus, mGateLsposedDetail,
                     "✗ 未激活", "桌面进程无响应。请在 LSPosed 里启用本模块，"
-                            + "作用域勾「系统桌面（com.android.launcher）」，然后重启桌面或手机。");
+                            + "作用域勾「系统桌面（" + Const.resolveTargetPkg(this) + "）」，然后重启桌面或手机。");
         }
         if (mTab >= 0 && mTab < mPages.length && mPages[mTab] instanceof PageHome) {
             ((PageHome) mPages[mTab]).showOffline();
@@ -407,7 +407,7 @@ public final class MainActivity extends BaseActivity {
         setGateStatus(mGateRootStatus, mGateRootDetail,
                 "… 检测中", "正在尝试 su（首次会弹出管理器授权，请点允许）…");
         setGateStatus(mGateLsposedStatus, mGateLsposedDetail,
-                "… 检测中", "正在联系桌面进程…");
+                "… 检测中", "正在联系桌面进程（" + Const.resolveTargetPkg(this) + "）…");
         setGateStatus(mGateDirStatus, mGateDirDetail,
                 "… 检测中", "正在读取配置…");
         if (mGateDirButton != null) {

@@ -99,6 +99,8 @@ abstract class BaseActivity extends Activity {
             // 连通性测试：只写延迟，不进 onResult
             if (Const.OP_PING.equals(op)) {
                 long ms = mPingAt <= 0 ? -1 : (System.currentTimeMillis() - mPingAt);
+                sLastPingMs = ok ? ms : -1;
+                sLastPingAt = System.currentTimeMillis();
                 UiLog.log(ok
                         ? "✅ 桌面进程响应正常，往返 " + ms + " ms"
                         : "❌ 桌面进程拒绝响应：" + (msg == null ? "" : msg));
@@ -257,7 +259,7 @@ abstract class BaseActivity extends Activity {
         final String token = String.valueOf(mToken.getAndIncrement());
         final Intent i = new Intent(template);
         i.putExtra(Const.EX_TOKEN, token);
-        i.setPackage(Const.TARGET_PKG);
+        i.setPackage(Const.resolveTargetPkg(this));
         i.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
         armTimeout(token, i, action, attempt);
         try {
@@ -328,6 +330,10 @@ abstract class BaseActivity extends Activity {
     }
 
     /** 显式测一次往返延迟，用来判断「是慢」还是「真的没注入」。 */
+    /** 最近一次 ping 的往返毫秒数（-1 表示还没测过/失败）。 */
+    static long sLastPingMs = -1;
+    static long sLastPingAt;
+
     protected void pingBridge() {
         mPingAt = System.currentTimeMillis();
         UiLog.log("▶ 测试桌面连接…");
@@ -353,7 +359,7 @@ abstract class BaseActivity extends Activity {
         H.postDelayed(r, TIMEOUT_MS);
         Intent i = new Intent(Const.ACTION_RESTART);
         i.putExtra(Const.EX_TOKEN, token);
-        i.setPackage(Const.TARGET_PKG);
+        i.setPackage(Const.resolveTargetPkg(this));
         i.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
         try {
             sendBroadcast(i);
@@ -387,8 +393,9 @@ abstract class BaseActivity extends Activity {
         new Thread(new Runnable() {
             @Override
             public void run() {
+                final String tgt = Const.resolveTargetPkg(BaseActivity.this);
                 String script =
-                        "am force-stop com.android.launcher; " +
+                        "am force-stop " + tgt + "; " +
                         "sleep 1; " +
                         "cp -f '" + src + "' '" + dst + "'; " +
                         "rm -f '" + dst + "-wal' '" + dst + "-shm' '" + dst + "-journal'; " +
@@ -811,7 +818,8 @@ abstract class BaseActivity extends Activity {
                 for (String su : suPaths) {
                     try {
                         java.lang.Process p = Runtime.getRuntime()
-                                .exec(new String[]{su, "-c", "am force-stop com.android.launcher"});
+                                .exec(new String[]{su, "-c",
+                                        "am force-stop " + Const.resolveTargetPkg(BaseActivity.this)});
                         StringBuilder sb = new StringBuilder();
                         java.io.BufferedReader br = new java.io.BufferedReader(
                                 new java.io.InputStreamReader(p.getInputStream()));

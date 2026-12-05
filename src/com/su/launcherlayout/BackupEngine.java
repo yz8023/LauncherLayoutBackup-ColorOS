@@ -95,7 +95,7 @@ final class BackupEngine {
      */
     static void applyPendingRestore() {
         try {
-            final File dbDir = new File("/data/user_de/0/" + Const.TARGET_PKG + "/databases");
+            final File dbDir = new File("/data/user_de/0/" + pkg() + "/databases");
             final File flag = new File(dbDir, RESTORE_FLAG);
             if (!flag.isFile()) {
                 return;
@@ -167,8 +167,8 @@ final class BackupEngine {
         }
         // 用户号：uid / 100000（Context.getUserId() 是 @hide，编译用 jar 里没有）
         final int user = android.os.Process.myUid() / 100000;
-        addDir(out, new File("/data/user_de/" + user + "/" + Const.TARGET_PKG + "/databases"));
-        addDir(out, new File("/data/user/" + user + "/" + Const.TARGET_PKG + "/databases"));
+        addDir(out, new File("/data/user_de/" + user + "/" + pkg() + "/databases"));
+        addDir(out, new File("/data/user/" + user + "/" + pkg() + "/databases"));
         return out;
     }
 
@@ -1243,7 +1243,7 @@ final class BackupEngine {
                 .append(" / Android ").append(Build.VERSION.RELEASE)
                 .append(" (API ").append(Build.VERSION.SDK_INT).append(")\n");
         sb.append("系统版本: ").append(Build.DISPLAY).append('\n');
-        sb.append("桌面应用: ").append(Const.TARGET_PKG).append('\n');
+        sb.append("桌面应用: ").append(pkg()).append('\n');
         sb.append("网格: ").append(grid).append('\n');
         sb.append("数据库: ").append(dbName == null ? "(未找到)" : dbName).append('\n');
         sb.append("数据库目录: ").append(dbDir.getAbsolutePath()).append('\n');
@@ -2220,5 +2220,11 @@ final class BackupEngine {
             }
         } catch (Throwable ignored) {
         }
+    }
+
+    /** 当前桌面进程的包名（不再写死 com.android.launcher）。 */
+    private static String pkg() {
+        String p = Const.runtimePkg();
+        return (p == null || p.isEmpty()) ? Const.TARGET_PKG : p;
     }
 }

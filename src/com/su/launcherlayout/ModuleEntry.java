@@ -47,17 +47,19 @@ public final class ModuleEntry extends XposedModule {
         final String pkg = param.getPackageName();
         Log.i(Const.TAG, "onPackageReady: " + pkg + " first=" + param.isFirstPackage());
 
-        // 只在「ColorOS 桌面的主进程」里干活（容忍冒号子进程，只要以 com.android.launcher 开头）
-        if (!Const.TARGET_PKG.equals(pkg)) {
+        // 只在「桌面的主进程」里干活。包名不再写死：OPPO / realme / 一加各代可能不同，
+        // 按候选表 + 「名字像桌面」兜底判断；冒号子进程也允许。
+        if (!Const.isTargetLauncher(pkg)) {
             detach();
             return;
         }
         if (mProcessName != null && !mProcessName.isEmpty()
-                && !Const.TARGET_PKG.equals(mProcessName)
-                && !mProcessName.startsWith(Const.TARGET_PKG + ":")) {
+                && !mProcessName.equals(pkg)
+                && !mProcessName.startsWith(pkg + ":")) {
             detach();
             return;
         }
+        Const.setRuntimePkg(pkg);
         try {
             installEarlyHook();
         } catch (Throwable t) {
@@ -140,7 +142,8 @@ public final class ModuleEntry extends XposedModule {
                         }
                         return result;
                     });
-            log(Log.INFO, Const.TAG, "已 hook Application.onCreate in " + Const.TARGET_PKG);
+            log(Log.INFO, Const.TAG, "已 hook Application.onCreate in "
+                    + (Const.runtimePkg() == null ? "?" : Const.runtimePkg()));
         } catch (Throwable t) {
             log(Log.WARN, Const.TAG, "hook Application.onCreate 异常: " + t);
         }

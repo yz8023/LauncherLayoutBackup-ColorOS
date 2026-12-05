@@ -34,6 +34,9 @@ final class Bridge {
 
         Context app = ctx.getApplicationContext();
         sAppCtx = (app != null) ? app : ctx;
+        // 记下「我到底跑在哪个桌面包里」——ColorOS / realme UI 各代包名不一定相同
+        Const.setRuntimePkg(sAppCtx.getPackageName());
+        log(Log.INFO, Const.TAG, "注入容器包名: " + sAppCtx.getPackageName());
         sXposed = xposed;
 
         final BroadcastReceiver receiver = new LauncherReceiver();

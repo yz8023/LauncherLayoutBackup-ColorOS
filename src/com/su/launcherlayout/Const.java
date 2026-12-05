@@ -8,8 +8,130 @@ public final class Const {
 
     public static final String TAG = "LLB";
 
-    /** 被 hook 的目标：OPPO ColorOS 系统桌面（System Launcher 16.x，包名 com.android.launcher）。 */
+    /**
+     * 被 hook 的目标桌面。
+     *
+     * <p><b>不再写死</b>：OPPO / realme / 一加的桌面在不同 ROM 上包名不一样
+     * （ColorOS 与 realme UI 大多沿用 {@code com.android.launcher}，但历史上也出现过
+     * {@code com.oplus.launcher} / {@code com.coloros.launcher} / {@code com.bbk.launcher2} 等）。
+     * 这里保留一个默认值供老代码引用，真正要用的是 {@link #resolveTargetPkg(Context)}
+     * 与 {@link #runtimePkg()}。
+     */
     public static final String TARGET_PKG = "com.android.launcher";
+
+    /** 已知桌面候选包名：LSPosed 作用域会全部列出，运行时再挑真正是桌面的那个。 */
+    public static final String[] TARGET_PKGS = {
+            "com.android.launcher",
+            "com.oplus.launcher",
+            "com.coloros.launcher",
+            "com.realme.launcher",
+            "com.android.launcher3",
+            "com.bbk.launcher2",
+            "net.oneplus.launcher",
+            "com.oneplus.launcher",
+            "com.oppo.launcher",
+    };
+
+    /** 桌面进程内记录「我确实跑在哪个包里」——比外部猜的准。 */
+    private static volatile String sRuntimePkg;
+    /** App 侧解析结果缓存。 */
+    private static volatile String sAppResolved;
+
+    /** 桌面进程启动时调用。 */
+    static void setRuntimePkg(String pkg) {
+        if (pkg != null && !pkg.isEmpty()) {
+            sRuntimePkg = pkg;
+        }
+    }
+
+    /** 当前进程所属桌面包名；不在桌面进程里则为 null。 */
+    public static String runtimePkg() {
+        return sRuntimePkg;
+    }
+
+    /** 是否是「我们的目标桌面」之一。 */
+    public static boolean isTargetLauncher(String pkg) {
+        if (pkg == null || pkg.isEmpty() || MODULE_PKG.equals(pkg)) {
+            return false;
+        }
+        for (String p : TARGET_PKGS) {
+            if (p.equals(pkg)) {
+                return true;
+            }
+        }
+        // 兜底：像桌面的包名（xxx.launcher / xxx.home）
+        return pkg.endsWith(".launcher") || pkg.endsWith(".home");
+    }
+
+    /**
+     * App 侧解析「该把广播发给谁」：
+     * 1) 桌面进程里记录过的真身最准；
+     * 2) 否则问系统「当前默认桌面的包名」；
+     * 3) 再否则按候选表找第一个已安装的；
+     * 4) 都没有就用默认值。
+     */
+    public static String resolveTargetPkg(android.content.Context ctx) {
+        if (sRuntimePkg != null) {
+            return sRuntimePkg;
+        }
+        if (sAppResolved != null) {
+            return sAppResolved;
+        }
+        String found = null;
+        if (ctx != null) {
+            try {
+                android.content.Intent home = new android.content.Intent(
+                        android.content.Intent.ACTION_MAIN);
+                home.addCategory(android.content.Intent.CATEGORY_HOME);
+                android.content.pm.ResolveInfo ri = ctx.getPackageManager()
+                        .resolveActivity(home, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY);
+                if (ri != null && ri.activityInfo != null) {
+                    String p = ri.activityInfo.packageName;
+                    if (p != null && !"android".equals(p) && !MODULE_PKG.equals(p)) {
+                        found = p;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            if (found == null) {
+                for (String p : TARGET_PKGS) {
+                    try {
+                        ctx.getPackageManager().getPackageInfo(p, 0);
+                        found = p;
+                        break;
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        }
+        if (found == null) {
+            found = TARGET_PKG;
+        }
+        sAppResolved = found;
+        return found;
+    }
+
+    /** 诊断用：当前装了哪些「能当桌面」的包。 */
+    public static String[] installedLaunchers(android.content.Context ctx) {
+        try {
+            android.content.Intent home = new android.content.Intent(
+                    android.content.Intent.ACTION_MAIN);
+            home.addCategory(android.content.Intent.CATEGORY_HOME);
+            java.util.List<android.content.pm.ResolveInfo> list = ctx.getPackageManager()
+                    .queryIntentActivities(home, 0);
+            java.util.LinkedHashSet<String> set = new java.util.LinkedHashSet<>();
+            if (list != null) {
+                for (android.content.pm.ResolveInfo ri : list) {
+                    if (ri.activityInfo != null && ri.activityInfo.packageName != null) {
+                        set.add(ri.activityInfo.packageName);
+                    }
+                }
+            }
+            return set.toArray(new String[0]);
+        } catch (Throwable t) {
+            return new String[0];
+        }
+    }
 
     /** 本模块 App 包名。 */
     public static final String MODULE_PKG = "com.su.launcherlayout";

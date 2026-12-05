@@ -441,7 +441,7 @@ final class Schedule {
         try {
             int user = android.os.Process.myUid() / 100000;
             return new File("/storage/emulated/" + user + "/Android/data/"
-                    + Const.TARGET_PKG + "/files/LauncherLayoutBackup");
+                    + pkg() + "/files/LauncherLayoutBackup");
         } catch (Throwable t) {
             return null;
         }
@@ -600,5 +600,11 @@ final class Schedule {
 
     private static long getLong(Properties p, String k) {
         return getLong(p, k, 0L);
+    }
+
+    /** 当前桌面进程的包名（不再写死 com.android.launcher）。 */
+    private static String pkg() {
+        String p = Const.runtimePkg();
+        return (p == null || p.isEmpty()) ? Const.TARGET_PKG : p;
     }
 }

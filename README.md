@@ -317,6 +317,17 @@ LauncherLayoutBackup-ColorOS/
 - 新增 `scripts/preflight.sh`：发布前自检 20 项关键修复，回退了就不许发。
 - 视觉定版：中性底 + 白色描边卡 + 克制的绿（`#1B6B35`），分组小标题改为灰色小字。
 
+## 6.10 v1.3.0：多机型适配（realme / OPPO / 一加）
+
+见 **[docs/多机型适配.md](docs/多机型适配.md)**。
+
+- 桌面包名**不再写死** `com.android.launcher`：作用域列出全部候选
+  （`com.oplus.launcher` / `com.coloros.launcher` / `com.bbk.launcher2` …），
+  注入端按候选表 + `.launcher`/`.home` 后缀自适应，App 端按
+  「桌面进程回报 → 系统 HOME → 候选表」动态寻址；
+- `am force-stop`、数据库路径、恢复脚本里的包名全部跟随运行时值；
+- 设置页新增 **设备与注入信息**：一键复制系统/桌面识别/注入状态/最近 ping/root 状态，换机型排障直接发这段。
+
 ## 7. 已知边界（请先读）
 
 - **关机前备份是尽力而为**。`ACTION_SHUTDOWN` 是系统保护广播，
